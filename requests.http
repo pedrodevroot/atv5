@@ -1,0 +1,335 @@
+@base = http://localhost:3000
+
+### Saúde do serviço e do PostgreSQL
+GET {{base}}/health
+
+### Estratégias disponíveis (Strategy)
+GET {{base}}/estrategias
+
+### 1. Cria o projeto e já recebe as equipes recomendadas (Template Method + Strategy + Observer)
+# @name criar
+POST {{base}}/projetos
+Content-Type: application/json
+x-request-id: demo-cinebridge
+
+{
+  "titulo": "Vozes do Sertão",
+  "produtorId": "produtor-1",
+  "genero": "drama",
+  "tipoCaptacao": "FICCAO",
+  "duracaoMinutos": 95,
+  "orcamento": 280000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-06-30T00:00:00.000Z",
+  "localizacao": { "cidade": "São Paulo", "uf": "SP", "latitude": -23.5505, "longitude": -46.6333 },
+  "requisitos": [
+    { "papel": "DIRETOR", "peso": 10 },
+    { "papel": "DIRETOR_FOTOGRAFIA", "peso": 8 },
+    { "papel": "ROTEIRISTA", "peso": 7 },
+    { "papel": "EDITOR", "peso": 6 },
+    { "papel": "SONOPLASTA", "peso": 5 },
+    { "papel": "EFEITOS_VISUAIS", "peso": 3 }
+  ],
+  "estrategia": "similaridade-cosseno"
+}
+
+@projetoId = {{criar.response.body.$.projeto.id}}
+@equipeId = {{criar.response.body.$.projeto.equipes[0].id}}
+
+### 2. Mesma obra com outra estratégia: o ranking muda (Strategy)
+POST {{base}}/projetos/{{projetoId}}/recomendacoes
+Content-Type: application/json
+
+{ "estrategia": "filtragem-colaborativa" }
+
+### 3. Consulta o projeto (depois da nova rodada, pegue o id da primeira equipe de novo)
+# @name projeto
+GET {{base}}/projetos/{{projetoId}}
+
+@equipeAtual = {{projeto.response.body.$.equipes[0].id}}
+
+### 4. Produtor aceita o diretor sugerido: o profissional recebe um convite (Observer)
+# @name aceite
+POST {{base}}/projetos/{{projetoId}}/equipes/{{equipeAtual}}/membros/DIRETOR/aceite
+
+@conviteId = {{aceite.response.body.$.convite.id}}
+
+### 5. Profissional recusa: o AtualizadorComposicao dispara nova rodada só para DIRETOR (Observer + Template Method)
+POST {{base}}/convites/{{conviteId}}/resposta
+Content-Type: application/json
+
+{ "aceito": false }
+
+### 6. Produtor rejeita o editor sugerido e pede substituto só para EDITOR
+DELETE {{base}}/projetos/{{projetoId}}/equipes/{{equipeAtual}}/membros/EDITOR
+
+###
+POST {{base}}/projetos/{{projetoId}}/equipes/{{equipeAtual}}/membros/EDITOR/substituicao
+Content-Type: application/json
+
+{}
+
+### 7. Corte de orçamento significativo: reavaliação refaz a equipe
+POST {{base}}/projetos/{{projetoId}}/reavaliacao
+Content-Type: application/json
+
+{ "orcamento": 150000 }
+
+### 8. Validação, compatibilidade e relatório (Visitor)
+GET {{base}}/projetos/{{projetoId}}/relatorio
+
+### 9. Trilha de auditoria de todas as ações (log estruturado)
+GET {{base}}/projetos/{{projetoId}}/auditoria
+
+### 10. Histórico de recomendações de todas as rodadas
+GET {{base}}/projetos/{{projetoId}}/recomendacoes
+
+### 11. Caixa de mensagens internas do produtor
+GET {{base}}/mensagens/produtor-1
+
+### ATVII-1. Tipos de projeto com fábrica registrada (Abstract Factory)
+GET {{base}}/tipos-projeto
+
+### ATVII-2. Modelos pré-configurados que servem de protótipo (Prototype)
+GET {{base}}/modelos-projeto
+
+### ATVII-3. Documentário criado por clonagem do modelo, com ajustes finos (Prototype + Abstract Factory)
+# @name doModelo
+POST {{base}}/modelos-projeto/documentario-entrevistas/projetos
+Content-Type: application/json
+
+{
+  "titulo": "Rios do Cerrado",
+  "produtorId": "produtor-2",
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-06-30T00:00:00.000Z",
+  "detalhes": { "tema": "Rios do Cerrado", "entrevistados": ["Seu Tião", "Dona Lia"] }
+}
+
+### ATVII-3b. Completa os detalhes do documentário (mesclados aos atuais)
+PATCH {{base}}/projetos/{{doModelo.response.body.$.projeto.id}}/detalhes
+Content-Type: application/json
+
+{ "detalhes": { "entrevistados": ["Seu Tião", "Dona Lia", "Zé do Rio"] } }
+
+### ATVII-4. Relatório do documentário: validação geral + regras do documentário e detalhes do tipo
+GET {{base}}/projetos/{{doModelo.response.body.$.projeto.id}}/relatorio
+
+### ATVII-5. Campanha publicitária criada direto, com os detalhes do tipo (recomendador publicitário)
+POST {{base}}/projetos
+Content-Type: application/json
+
+{
+  "titulo": "Café Serrano - Verão",
+  "produtorId": "agencia-1",
+  "genero": "publicidade",
+  "tipoCaptacao": "PUBLICITARIO",
+  "duracaoMinutos": 1,
+  "orcamento": 120000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-05-15T00:00:00.000Z",
+  "localizacao": { "cidade": "São Paulo", "uf": "SP", "latitude": -23.5505, "longitude": -46.6333 },
+  "requisitos": [
+    { "papel": "DIRETOR", "peso": 8 },
+    { "papel": "DIRETOR_FOTOGRAFIA", "peso": 7 },
+    { "papel": "EDITOR", "peso": 6 },
+    { "papel": "SONOPLASTA", "peso": 4 }
+  ],
+  "detalhes": { "marca": "Café Serrano", "veiculacao": ["TV", "DIGITAL"], "pecas": 3 }
+}
+
+### ATVII-6. Animação sem EFEITOS_VISUAIS: a fábrica de animação barra a orquestração (422)
+POST {{base}}/projetos
+Content-Type: application/json
+
+{
+  "titulo": "Lobo-guará",
+  "produtorId": "estudio-1",
+  "genero": "infantil",
+  "tipoCaptacao": "ANIMACAO",
+  "duracaoMinutos": 12,
+  "orcamento": 200000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-08-31T00:00:00.000Z",
+  "localizacao": { "cidade": "Recife", "uf": "PE", "latitude": -8.0476, "longitude": -34.877 },
+  "requisitos": [{ "papel": "DIRETOR", "peso": 5 }],
+  "detalhes": { "tecnica": "3D", "softwares": ["Blender"] }
+}
+
+### ATVII-7. Mensagens que o notificador do tipo enviou à agência
+GET {{base}}/mensagens/agencia-1
+
+### ATVIII-1. Composite: projeto com pacotes aninhados; custo, prazo e papéis vêm da árvore
+# @name projetoServicos
+POST {{base}}/projetos
+Content-Type: application/json
+
+{
+  "titulo": "Vozes do Sertão - pacote completo",
+  "produtorId": "produtor-3",
+  "genero": "drama",
+  "tipoCaptacao": "FICCAO",
+  "duracaoMinutos": 95,
+  "orcamento": 280000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-06-30T00:00:00.000Z",
+  "localizacao": { "cidade": "São Paulo", "uf": "SP", "latitude": -23.5505, "longitude": -46.6333 },
+  "servicoPrincipal": {
+    "nome": "Produção completa",
+    "subservicos": [
+      { "nome": "Direção", "papel": "DIRETOR", "custo": 40000, "prazoDias": 30, "peso": 10 },
+      {
+        "nome": "Pós-produção",
+        "subservicos": [
+          { "nome": "Edição", "papel": "EDITOR", "custo": 20000, "prazoDias": 20, "peso": 6 },
+          { "nome": "Coloração", "papel": "EDITOR", "custo": 8000, "prazoDias": 5, "peso": 4 },
+          { "nome": "Mixagem de áudio", "papel": "SONOPLASTA", "custo": 10000, "prazoDias": 10, "peso": 5 }
+        ]
+      }
+    ]
+  }
+}
+
+### ATVIII-2. Composite: custo dos serviços acima do orçamento (422)
+POST {{base}}/projetos
+Content-Type: application/json
+
+{
+  "titulo": "Sem verba",
+  "produtorId": "produtor-3",
+  "genero": "drama",
+  "tipoCaptacao": "FICCAO",
+  "duracaoMinutos": 95,
+  "orcamento": 5000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-06-30T00:00:00.000Z",
+  "localizacao": { "cidade": "São Paulo", "uf": "SP", "latitude": -23.5505, "longitude": -46.6333 },
+  "servicoPrincipal": { "nome": "Direção", "papel": "DIRETOR", "custo": 40000, "prazoDias": 30 }
+}
+
+### ATVIII-3. Adapter: anexa um arquivo no provedor configurado (conteúdo em base64)
+# @name arquivo
+POST {{base}}/projetos/{{projetoServicos.response.body.projeto.id}}/arquivos
+Content-Type: application/json
+
+{ "nome": "roteiro.txt", "tipoConteudo": "text/plain", "conteudoBase64": "Q2VuYSAx" }
+
+### ATVIII-4. Adapter: lista os arquivos do projeto
+GET {{base}}/projetos/{{projetoServicos.response.body.projeto.id}}/arquivos
+
+### ATVIII-5. Adapter: recupera o conteúdo do arquivo
+GET {{base}}/projetos/{{projetoServicos.response.body.projeto.id}}/arquivos/conteudo?id={{arquivo.response.body.id}}
+
+### ATVIII-6. Adapter: pagamento só com equipe formada; aqui a equipe ainda é uma sugestão (409)
+POST {{base}}/projetos/{{projetoServicos.response.body.projeto.id}}/equipes/{{projetoServicos.response.body.projeto.equipes[0].id}}/membros/DIRETOR/pagamento
+
+### ATVIII-7. Decorator: nova rodada escolhendo a pilha e a ordem por requisição
+POST {{base}}/projetos/{{projetoServicos.response.body.projeto.id}}/recomendacoes
+Content-Type: application/json
+
+{ "estrategia": "filtragem-colaborativa", "decoradores": ["cache", "auditoria", "compressao"] }
+
+### ATVIII-8. Decorator: a chamada aparece na auditoria como RECOMENDADOR_EXECUTADO
+GET {{base}}/projetos/{{projetoServicos.response.body.projeto.id}}/auditoria
+
+### ATVIV. Stack completa: sobe com `docker compose up -d --build`; a verificação automática é `node scripts/verificar-stack.mjs`
+@profissionais = http://localhost:3001
+@projetos = http://localhost:3002
+@notificacoes = http://localhost:3003
+@rabbit = http://localhost:15672
+@rabbitAuth = Basic Z3Vlc3Q6Z3Vlc3Q=
+
+### ATVIV-1. Saúde de cada serviço: 200 com postgres e rabbitmq disponíveis (503 se qualquer um cair)
+GET {{base}}/health
+
+###
+GET {{profissionais}}/health
+
+###
+GET {{projetos}}/health
+
+###
+GET {{notificacoes}}/health
+
+### ATVIV-2. Profissionais consulta o próprio banco (o api só os conhece pela fila consulta-profissionais)
+GET {{profissionais}}/profissionais?papel=DIRETOR&limite=5
+
+### ATVIV-3. Etapa 7: cria o projeto no api (consulta profissionais via RabbitMQ e publica o evento em atualizacoes-projetos)
+# @name criarStack
+POST {{base}}/projetos
+Content-Type: application/json
+x-request-id: demo-atviv
+
+{
+  "titulo": "Vozes do Sertão",
+  "produtorId": "produtor-1",
+  "genero": "drama",
+  "tipoCaptacao": "FICCAO",
+  "duracaoMinutos": 95,
+  "orcamento": 280000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-06-30T00:00:00.000Z",
+  "localizacao": { "cidade": "São Paulo", "uf": "SP", "latitude": -23.5505, "longitude": -46.6333 },
+  "requisitos": [
+    { "papel": "DIRETOR", "peso": 10 },
+    { "papel": "DIRETOR_FOTOGRAFIA", "peso": 8 },
+    { "papel": "ROTEIRISTA", "peso": 7 },
+    { "papel": "EDITOR", "peso": 6 },
+    { "papel": "SONOPLASTA", "peso": 5 },
+    { "papel": "EFEITOS_VISUAIS", "peso": 3 }
+  ],
+  "estrategia": "similaridade-cosseno"
+}
+
+@stackProjetoId = {{criarStack.response.body.$.projeto.id}}
+@stackEquipeId = {{criarStack.response.body.$.projeto.equipes[0].id}}
+
+### ATVIV-4. Projetos registrou o projeto: status CRIADO e métricas da primeira rodada
+GET {{projetos}}/projetos/{{stackProjetoId}}
+
+### ATVIV-5. Projetos lista os projetos do produtor
+GET {{projetos}}/projetos?produtorId=produtor-1
+
+### ATVIV-6. Notificações: avisos do projeto nos canais EMAIL e INTERNA
+GET {{notificacoes}}/notificacoes?projetoId={{stackProjetoId}}
+
+### ATVIV-7. Notificações: só os avisos do produtor
+GET {{notificacoes}}/notificacoes?destinatarioId=produtor-1&projetoId={{stackProjetoId}}
+
+### ATVIV-8. Produtor aceita o diretor sugerido: o profissional recebe um convite
+# @name aceiteStack
+POST {{base}}/projetos/{{stackProjetoId}}/equipes/{{stackEquipeId}}/membros/DIRETOR/aceite
+
+@stackConviteId = {{aceiteStack.response.body.$.convite.id}}
+
+### ATVIV-9. Profissional aceita: o evento CONVITE_ACEITO vira PROJETO_ATUALIZADO e o produtor recebe "Convite aceito para DIRETOR"
+POST {{base}}/convites/{{stackConviteId}}/resposta
+Content-Type: application/json
+
+{ "aceito": true }
+
+### ATVIV-10. Depois do aceite: métricas.convites.aceitos sobe para 1
+GET {{projetos}}/projetos/{{stackProjetoId}}
+
+### ATVIV-11. Depois do aceite: aviso "Convite aceito para DIRETOR" ao produtor
+GET {{notificacoes}}/notificacoes?destinatarioId=produtor-1&projetoId={{stackProjetoId}}
+
+### RabbitMQ-1. API de gerenciamento (guest/guest): todas as filas, com durabilidade, consumidores e taxas
+GET {{rabbit}}/api/queues
+Authorization: {{rabbitAuth}}
+
+### RabbitMQ-2. Fila consulta-profissionais: durable, consumers >= 1, message_stats.publish >= 1
+GET {{rabbit}}/api/queues/%2F/consulta-profissionais
+Authorization: {{rabbitAuth}}
+
+### RabbitMQ-3. Fila atualizacoes-projetos (api publica, projetos consome)
+GET {{rabbit}}/api/queues/%2F/atualizacoes-projetos
+Authorization: {{rabbitAuth}}
+
+### RabbitMQ-4. Fila eventos-projetos (projetos publica, notificações consome)
+GET {{rabbit}}/api/queues/%2F/eventos-projetos
+Authorization: {{rabbitAuth}}
+
+### RabbitMQ-5. Conexões abertas (os quatro serviços)
+GET {{rabbit}}/api/connections
+Authorization: {{rabbitAuth}}
