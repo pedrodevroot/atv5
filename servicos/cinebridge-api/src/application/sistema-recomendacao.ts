@@ -1,5 +1,6 @@
 import type { Projeto } from '../domain/entidades/projeto.js';
 import type { Papel } from '../domain/enums/papel.js';
+import { ESTRATEGIA_DO_TIPO } from '../contratos/configuracao-dinamica.js';
 import type { EventoRecomendacao } from '../domain/eventos/evento-recomendacao.js';
 import type { VisitanteProjeto } from '../domain/visitante/visitante-projeto.js';
 import { CadastroViaAdaptador } from './cadastro-via-adaptador.js';
@@ -13,6 +14,10 @@ import { OrquestradorSubstituicao } from './orchestration/orquestrador-substitui
 import type { AdaptadorArmazenamento } from './ports/adaptador-armazenamento.js';
 import type { AdaptadorPagamento } from './ports/adaptador-pagamento.js';
 import type { AdaptadorProfissional } from './ports/adaptador-profissional.js';
+import {
+  SEM_MEDIDOR_RECOMENDACAO,
+  type MedidorRecomendacao,
+} from './ports/medidor-recomendacao.js';
 import type { Observador, Sujeito } from './ports/observador.js';
 import { relogioDoSistema, type Relogio } from './ports/relogio.js';
 import type { RepositorioProfissionais } from './ports/repositorio-profissionais.js';
@@ -31,6 +36,7 @@ export interface DependenciasSistemaRecomendacao {
   readonly sujeito: Sujeito;
   readonly parametros: ParametrosRecomendacao;
   readonly relogio?: Relogio;
+  readonly medidor?: MedidorRecomendacao;
 }
 
 export interface EcossistemaProjeto {
@@ -57,6 +63,7 @@ export class SistemaRecomendacao {
   private adaptadorPagamento: AdaptadorPagamento | undefined;
   private adaptadorProfissional: AdaptadorProfissional | undefined;
   private estrategiaAtual: RecomendacaoStrategy | undefined;
+  private nomeEstrategiaPrincipal: string | undefined;
   private repositorio: RepositorioProfissionais;
 
   constructor(
@@ -71,6 +78,19 @@ export class SistemaRecomendacao {
 
   get estrategia(): RecomendacaoStrategy | undefined {
     return this.estrategiaAtual;
+  }
+
+  get estrategiaPrincipal(): string {
+    return this.nomeEstrategiaPrincipal ?? ESTRATEGIA_DO_TIPO;
+  }
+
+  definirEstrategiaPrincipal(nome: string | null): void {
+    if (nome === null || nome === ESTRATEGIA_DO_TIPO) {
+      this.nomeEstrategiaPrincipal = undefined;
+      return;
+    }
+    this.dependencias.estrategias.obter(nome);
+    this.nomeEstrategiaPrincipal = nome;
   }
 
   configurarAdaptadores(
@@ -113,10 +133,11 @@ export class SistemaRecomendacao {
   criarEcossistema(projeto: Projeto): EcossistemaProjeto {
     const fabrica = this.fabricaPara(projeto);
     const relogio = this.dependencias.relogio ?? relogioDoSistema;
+    const medidor = this.dependencias.medidor ?? SEM_MEDIDOR_RECOMENDACAO;
     return {
       fabrica,
-      orquestrador: new OrquestradorPadrao(this.repositorio, fabrica, relogio),
-      substituicao: new OrquestradorSubstituicao(this.repositorio, fabrica, relogio),
+      orquestrador: new OrquestradorPadrao(this.repositorio, fabrica, relogio, medidor),
+      substituicao: new OrquestradorSubstituicao(this.repositorio, fabrica, relogio, medidor),
       validador: fabrica.criarValidador(),
       recomendador: fabrica.criarRecomendador(),
       notificador: fabrica.criarNotificador(),
@@ -167,6 +188,9 @@ export class SistemaRecomendacao {
   }
 
   estrategiaSugerida(tipoCaptacao: string, orcamento: number): string {
+    if (this.nomeEstrategiaPrincipal !== undefined) {
+      return this.nomeEstrategiaPrincipal;
+    }
     const { estrategias, fabricas, parametros } = this.dependencias;
     return estrategias.sugerirPara(
       orcamento,

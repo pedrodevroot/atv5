@@ -1,6 +1,7 @@
 import type { EventoProjeto } from '../contratos/eventos-projetos.js';
 import type { LoggerMensageria } from '../infrastructure/mensageria/conexao-rabbitmq.js';
 import type { MensagemRecebida, ObservadorMensagem } from './ports/observador-mensagem.js';
+import { SEM_REGISTRO_ENTREGAS, type RegistroEntregas } from './ports/registro-entregas.js';
 import type { RepositorioNotificacoes } from './ports/repositorio-notificacoes.js';
 import { registrarAvisos } from './registrar-avisos.js';
 
@@ -10,11 +11,17 @@ export class NotificadorEmail implements ObservadorMensagem<EventoProjeto> {
   constructor(
     private readonly repositorio: RepositorioNotificacoes,
     private readonly logger: LoggerMensageria,
+    private readonly registroEntregas: RegistroEntregas = SEM_REGISTRO_ENTREGAS,
   ) {}
 
   async atualizar(mensagem: MensagemRecebida<EventoProjeto>): Promise<void> {
     const evento = mensagem.conteudo;
-    const { novos, repetidos } = await registrarAvisos(this.repositorio, evento, 'EMAIL');
+    const { novos, repetidos } = await registrarAvisos(
+      this.repositorio,
+      evento,
+      'EMAIL',
+      this.registroEntregas,
+    );
     const contexto = {
       canal: 'EMAIL',
       eventoId: evento.id,

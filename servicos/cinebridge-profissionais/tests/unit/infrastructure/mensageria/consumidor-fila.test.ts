@@ -13,8 +13,10 @@ import { ConsumidorFila } from '../../../../src/infrastructure/mensageria/consum
 import {
   CONFIG_RABBITMQ,
   criarConectorFalso,
+  criarInstrumentacaoFalsa,
   criarLoggerFalso,
   liberarTarefas,
+  type InstrumentacaoFalsa,
 } from './dubles-rabbitmq.js';
 
 interface Pedido {
@@ -40,7 +42,13 @@ function observador(
   return { nome, atualizar: vi.fn(atualizar) };
 }
 
-async function montar(opcoes: { iniciarConexao?: boolean; limiteDrenagemMs?: number } = {}) {
+async function montar(
+  opcoes: {
+    iniciarConexao?: boolean;
+    limiteDrenagemMs?: number;
+    instrumentacao?: InstrumentacaoFalsa;
+  } = {},
+) {
   const conector = criarConectorFalso();
   const { logger, mensagens } = criarLoggerFalso();
   const conexao = new ConexaoRabbitMQ(CONFIG_RABBITMQ, logger, {
@@ -57,6 +65,7 @@ async function montar(opcoes: { iniciarConexao?: boolean; limiteDrenagemMs?: num
       ...(opcoes.limiteDrenagemMs === undefined
         ? {}
         : { limiteDrenagemMs: opcoes.limiteDrenagemMs }),
+      ...(opcoes.instrumentacao === undefined ? {} : { instrumentacao: opcoes.instrumentacao }),
     },
     logger,
   );
@@ -476,5 +485,45 @@ describe('ConsumidorFila', () => {
     await consumidor.parar();
 
     expect(mensagens('info')).not.toContain(`Consumo da fila ${FILA} encerrado`);
+  });
+
+  it('processa cada entrega dentro da instrumentação e devolve o resultado da confirmação', async () => {
+    const instrumentacao = criarInstrumentacaoFalsa();
+    const { consumidor, canal } = await montar({ instrumentacao });
+    consumidor.adicionarObservador(observador('ok'));
+    await consumidor.iniciar();
+
+    canal().entregar(FILA, { id: 'p20' }, { headers: { traceparent: 'tp' } });
+    canal().entregar(FILA, Buffer.from('{inválido'));
+    await liberarTarefas();
+
+    expect(instrumentacao.consumos).toHaveLength(2);
+    expect(instrumentacao.consumos).toContainEqual({
+      fila: FILA,
+      headers: { traceparent: 'tp' },
+      resultado: 'ack',
+    });
+    expect(instrumentacao.consumos).toContainEqual({
+      fila: FILA,
+      headers: {},
+      resultado: 'descartada',
+    });
+  });
+
+  it('informa nack à instrumentação quando a mensagem volta para a fila', async () => {
+    const instrumentacao = criarInstrumentacaoFalsa();
+    const { consumidor, canal } = await montar({ instrumentacao });
+    consumidor.adicionarObservador(
+      observador('falho', async () => {
+        throw new Error('fora');
+      }),
+    );
+    await consumidor.iniciar();
+
+    canal().entregar(FILA, { id: 'p21' });
+    await liberarTarefas();
+    await vi.advanceTimersByTimeAsync(ATRASO);
+
+    expect(instrumentacao.consumos).toEqual([{ fila: FILA, headers: {}, resultado: 'nack' }]);
   });
 });

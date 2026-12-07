@@ -1,10 +1,18 @@
 import type { ConsumeMessage } from 'amqplib';
+import { SpanKind } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClienteRpc } from '../../../../../src/infrastructure/mensageria/rabbitmq/cliente-rpc.js';
 import { ConexaoRabbitMQ } from '../../../../../src/infrastructure/mensageria/rabbitmq/conexao-rabbitmq.js';
 import {
+  iniciarRastreamentoEmMemoria,
+  type RastreamentoEmMemoria,
+} from '../../observabilidade/apoio-rastreamento.js';
+import { criarInstrumentacaoMensageria } from '../../../../../src/infrastructure/observabilidade/instrumentacao-mensageria.js';
+import { criarMetricas } from '../../../../../src/infrastructure/observabilidade/metricas.js';
+import {
   CONFIG_RABBITMQ,
   criarConectorFalso,
+  criarInstrumentacaoFalsa,
   criarLoggerFalso,
   liberarTarefas,
   type CanalFalso,
@@ -39,7 +47,9 @@ function responder(
   });
 }
 
-async function montar(opcoes: { conectar?: boolean } = {}) {
+async function montar(
+  opcoes: { conectar?: boolean; instrumentacao?: ReturnType<typeof criarInstrumentacaoFalsa> } = {},
+) {
   const conector = criarConectorFalso();
   const { logger, mensagens } = criarLoggerFalso();
   const conexao = new ConexaoRabbitMQ(CONFIG_RABBITMQ, logger, { conectar: conector.conectar });
@@ -52,6 +62,7 @@ async function montar(opcoes: { conectar?: boolean } = {}) {
       timeoutMs: TIMEOUT,
       validarResposta: ehResposta,
       limiteConexaoMs: 0,
+      ...(opcoes.instrumentacao ? { instrumentacao: opcoes.instrumentacao } : {}),
       gerarId: () => {
         sequencia += 1;
         return `uuid-${sequencia}`;
@@ -324,5 +335,66 @@ describe('ClienteRpc', () => {
     expect(String(canal.publicacoes[0]?.propriedades.correlationId)).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     );
+  });
+});
+
+describe('ClienteRpc instrumentado', () => {
+  let ativo: RastreamentoEmMemoria;
+
+  beforeEach(() => {
+    ativo = iniciarRastreamentoEmMemoria();
+  });
+
+  afterEach(async () => {
+    await ativo.rastreamento.encerrar();
+  });
+
+  it('cria o span CLIENT, injeta o traceparent na requisição e mede o consumo da resposta', async () => {
+    const instrumentacao = criarInstrumentacaoFalsa();
+    const { cliente, canal } = await montar({ instrumentacao });
+    canal().aoPublicar = (publicacao) => {
+      responder(canal(), publicacao, { total: 3 });
+    };
+
+    const resposta = await cliente.solicitar(
+      { operacao: 'listar-ativos' },
+      'CONSULTA_PROFISSIONAIS',
+    );
+
+    expect(resposta).toEqual({ total: 3 });
+    expect(instrumentacao.publicacoes).toEqual([{ destino: FILA, tipo: 'CONSULTA_PROFISSIONAIS' }]);
+    const headers = canal().publicacoes[0]?.propriedades.headers as
+      Record<string, unknown> | undefined;
+    expect(String(headers?.traceparent)).toMatch(/^00-/);
+    expect(instrumentacao.consumos).toHaveLength(1);
+    expect(instrumentacao.consumos[0]?.fila).toContain('resposta');
+    expect(instrumentacao.consumos[0]?.resultado).toBe('ack');
+    const span = ativo.exportador.getFinishedSpans().find((s) => s.name === `consultar ${FILA}`);
+    expect(span?.kind).toBe(SpanKind.CLIENT);
+    expect(span?.attributes).toMatchObject({
+      'messaging.system': 'rabbitmq',
+      'messaging.destination.name': FILA,
+      'cinebridge.mensagem.tipo': 'CONSULTA_PROFISSIONAIS',
+    });
+  });
+
+  it('com a instrumentação real conta a publicação e o consumo da resposta no mesmo trace', async () => {
+    const metricas = criarMetricas({ servico: 'cinebridge-api' });
+    const instrumentacao = criarInstrumentacaoMensageria(metricas);
+    const { cliente, canal } = await montar({
+      instrumentacao: instrumentacao as unknown as ReturnType<typeof criarInstrumentacaoFalsa>,
+    });
+    canal().aoPublicar = (publicacao) => {
+      responder(canal(), publicacao, { total: 1 });
+    };
+
+    await cliente.solicitar({ operacao: 'listar-ativos' }, 'CONSULTA_PROFISSIONAIS');
+
+    const spans = ativo.exportador.getFinishedSpans();
+    const cliente_ = spans.find((s) => s.kind === SpanKind.CLIENT);
+    const produtor = spans.find((s) => s.kind === SpanKind.PRODUCER);
+    const consumidor = spans.find((s) => s.kind === SpanKind.CONSUMER);
+    expect(produtor?.spanContext().traceId).toBe(cliente_?.spanContext().traceId);
+    expect(consumidor?.spanContext().traceId).toBe(cliente_?.spanContext().traceId);
   });
 });

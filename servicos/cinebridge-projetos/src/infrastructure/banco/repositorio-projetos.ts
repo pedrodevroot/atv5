@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import type {
+  MedidasProjetos,
+  ResumoMetricasProjetos,
+} from '../../application/ports/medidas-projetos.js';
 import {
   ErroAtualizacaoRecusada,
   type ConsultaProjetos,
@@ -59,6 +63,28 @@ const VALORES_PROJETO = COLUNAS_PROJETO.map((coluna, indice) => {
   return `$${indice + 1}${conversao}`;
 }).join(', ');
 
+export const RESUMO_METRICAS = `
+SELECT
+  COALESCE((SELECT json_agg(json_build_object('genero', genero, 'status', status, 'total', total))
+    FROM (SELECT genero, status, count(*) AS total FROM projeto GROUP BY genero, status) d), '[]'::json) AS distribuicao,
+  COALESCE((SELECT json_agg(json_build_object('genero', genero, 'total', total))
+    FROM (SELECT genero, count(*) AS total FROM projeto
+      WHERE status IN ('CRIADO', 'EM_ANDAMENTO') GROUP BY genero) a), '[]'::json) AS ativos,
+  COALESCE((SELECT json_agg(json_build_object('genero', genero, 'valor', valor))
+    FROM (SELECT genero, sum((metricas->'equipeFormada'->>'custoTotal')::numeric) AS valor
+      FROM projeto WHERE metricas ? 'equipeFormada' GROUP BY genero) r), '[]'::json) AS receita,
+  (SELECT avg(extract(epoch FROM finalizado_em - criado_em)) FROM projeto
+    WHERE status = 'FINALIZADO' AND finalizado_em IS NOT NULL) AS formacao_media_segundos,
+  (SELECT count(*) FROM projeto WHERE status = 'FINALIZADO') AS equipes_formadas`;
+
+interface LinhaResumoMetricas {
+  readonly distribuicao: readonly { genero: string; status: string; total: number | string }[];
+  readonly ativos: readonly { genero: string; total: number | string }[];
+  readonly receita: readonly { genero: string; valor: number | string }[];
+  readonly formacao_media_segundos: number | string | null;
+  readonly equipes_formadas: number | string;
+}
+
 export const SQL = {
   BUSCAR_EVENTO:
     'SELECT evento_saida, publicado FROM evento_projeto WHERE evento_id = $1 FOR UPDATE',
@@ -90,7 +116,9 @@ function comoErro(erro: unknown): Error {
   return erro instanceof Error ? erro : new Error(String(erro));
 }
 
-export class RepositorioProjetos implements RepositorioCicloVida, ConsultaProjetos {
+export class RepositorioProjetos
+  implements RepositorioCicloVida, ConsultaProjetos, MedidasProjetos
+{
   private readonly gerarId: () => string;
   private readonly agora: () => Date;
   private readonly limiteEventos: number;
@@ -154,6 +182,29 @@ export class RepositorioProjetos implements RepositorioCicloVida, ConsultaProjet
       filtros.limite,
     ]);
     return (resultado.rows as LinhaProjeto[]).map((linha) => paraResumo(deLinhaProjeto(linha)));
+  }
+
+  async resumoMetricas(): Promise<ResumoMetricasProjetos> {
+    const resultado = await this.pool.query(RESUMO_METRICAS);
+    const linha = resultado.rows[0] as LinhaResumoMetricas | undefined;
+    return {
+      distribuicao: (linha?.distribuicao ?? []).map((item) => ({
+        genero: item.genero,
+        status: item.status,
+        total: Number(item.total),
+      })),
+      ativos: (linha?.ativos ?? []).map((item) => ({
+        genero: item.genero,
+        total: Number(item.total),
+      })),
+      receitaPotencial: (linha?.receita ?? []).map((item) => ({
+        genero: item.genero,
+        valor: Number(item.valor),
+      })),
+      formacaoMediaSegundos:
+        linha?.formacao_media_segundos == null ? undefined : Number(linha.formacao_media_segundos),
+      equipesFormadas: Number(linha?.equipes_formadas ?? 0),
+    };
   }
 
   private async registrarNaTransacao(

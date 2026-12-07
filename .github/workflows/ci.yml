@@ -27,6 +27,7 @@ jobs:
           - cinebridge-profissionais
           - cinebridge-projetos
           - cinebridge-notificacoes
+          - cinebridge-governanca
     defaults:
       run:
         working-directory: servicos/${{ matrix.servico }}
@@ -81,23 +82,35 @@ jobs:
         run: docker compose down -v
 
   stack-docker:
-    name: Stack completa (4 serviços, 4 bancos e RabbitMQ)
+    name: Stack completa (4 serviços, 4 bancos, RabbitMQ, observabilidade e governança)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - name: Instalar o plugin de logging do Loki
+        run: docker plugin install grafana/loki-docker-driver:3.7.11-amd64 --alias loki --grant-all-permissions
       - name: Subir a stack e esperar todos os healthchecks
-        run: docker compose up -d --build --wait --wait-timeout 600
+        run: docker compose up -d --build --wait --wait-timeout 900
       - name: Verificar o fluxo ponta a ponta da etapa 7
         run: node scripts/verificar-stack.mjs
+      - name: Verificar métricas, logs, traces e dashboards
+        run: node scripts/verificar-observabilidade.mjs
+      - name: Subir a governança com os limiares do demo
+        run: docker compose -f docker-compose.yml -f compose.demo.yml up -d --wait cinebridge-governanca
+      - name: Verificar as 4 ações da governança
+        run: node scripts/verificar-governanca.mjs
       - name: Estado e logs dos containers em caso de falha
         if: failure()
         run: |
           docker compose ps -a
           docker compose logs --no-color --tail=300
+          docker compose logs --no-color --tail=500 cinebridge-governanca
+          docker ps -a --filter label=cinebridge.governanca.replica=true
       - name: Derrubar a stack e apagar os volumes
         if: always()
-        run: docker compose down -v
+        run: |
+          docker ps -aq --filter label=cinebridge.governanca.replica=true | xargs -r docker rm -f
+          docker compose down -v

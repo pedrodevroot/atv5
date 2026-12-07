@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { SpanKind } from '@opentelemetry/api';
 import type { ConfirmChannel, ConsumeMessage } from 'amqplib';
+import {
+  ATRIBUTO_DESTINO_MENSAGERIA,
+  ATRIBUTO_SISTEMA_MENSAGERIA,
+  ATRIBUTO_TIPO_MENSAGEM,
+  SISTEMA_RABBITMQ,
+} from '../../observabilidade/instrumentacao-mensageria.js';
+import { executarComSpan } from '../../observabilidade/rastreamento.js';
 import {
   DECLARACAO_FILA_DURAVEL,
   DECLARACAO_FILA_RETORNO,
   ErroMensageria,
+  SEM_INSTRUMENTACAO,
   type ConexaoRabbitMQ,
+  type InstrumentacaoMensageria,
   type LoggerMensageria,
 } from './conexao-rabbitmq.js';
 import {
@@ -24,6 +34,7 @@ export interface OpcoesClienteRpc<TResposta> {
   readonly limiteConexaoMs?: number;
   readonly gerarId?: () => string;
   readonly agora?: () => Date;
+  readonly instrumentacao?: InstrumentacaoMensageria;
 }
 
 export interface PropriedadesSolicitacao {
@@ -45,6 +56,8 @@ interface ContextoSolicitacao {
   readonly type: string;
 }
 
+type ResultadoConsumoRpc = 'ack' | 'descartada';
+
 function decodificar(conteudo: Buffer): { valido: true; valor: unknown } | { valido: false } {
   try {
     return { valido: true, valor: JSON.parse(conteudo.toString('utf8')) as unknown };
@@ -58,6 +71,7 @@ export class ClienteRpc<TResposta> {
   private readonly canaisObservados = new WeakSet<ConfirmChannel>();
   private readonly gerarId: () => string;
   private readonly agora: () => Date;
+  private readonly instrumentacao: InstrumentacaoMensageria;
 
   constructor(
     private readonly conexao: ConexaoRabbitMQ,
@@ -66,16 +80,34 @@ export class ClienteRpc<TResposta> {
   ) {
     this.gerarId = opcoes.gerarId ?? randomUUID;
     this.agora = opcoes.agora ?? (() => new Date());
+    this.instrumentacao = opcoes.instrumentacao ?? SEM_INSTRUMENTACAO;
   }
 
   get solicitacoesPendentes(): number {
     return this.pendentes.size;
   }
 
-  async solicitar(
+  solicitar(
     corpo: object,
     tipo: string,
     propriedades: PropriedadesSolicitacao = {},
+  ): Promise<TResposta> {
+    return executarComSpan(
+      `consultar ${this.opcoes.filaRequisicao}`,
+      {
+        [ATRIBUTO_SISTEMA_MENSAGERIA]: SISTEMA_RABBITMQ,
+        [ATRIBUTO_DESTINO_MENSAGERIA]: this.opcoes.filaRequisicao,
+        [ATRIBUTO_TIPO_MENSAGEM]: tipo,
+      },
+      () => this.executar(corpo, tipo, propriedades),
+      { tipo: SpanKind.CLIENT },
+    );
+  }
+
+  private async executar(
+    corpo: object,
+    tipo: string,
+    propriedades: PropriedadesSolicitacao,
   ): Promise<TResposta> {
     const correlationId = this.gerarId();
     const filaRequisicao = this.opcoes.filaRequisicao;
@@ -114,18 +146,22 @@ export class ClienteRpc<TResposta> {
         prazo,
       ]);
       etiqueta = assinatura.consumerTag;
-      enviarParaFila(canal, filaRequisicao, serializarCorpo(corpo), {
-        persistent: true,
-        contentType: TIPO_CONTEUDO_JSON,
-        contentEncoding: CODIFICACAO_CONTEUDO,
-        timestamp: timestampAmqp(this.agora()),
-        messageId: contexto.messageId,
-        type: tipo,
-        correlationId,
-        replyTo: filaResposta,
-        expiration: String(this.opcoes.timeoutMs),
+      const headers: Record<string, unknown> = {};
+      await this.instrumentacao.aoPublicar(filaRequisicao, tipo, headers, async () => {
+        enviarParaFila(canal, filaRequisicao, serializarCorpo(corpo), {
+          persistent: true,
+          contentType: TIPO_CONTEUDO_JSON,
+          contentEncoding: CODIFICACAO_CONTEUDO,
+          timestamp: timestampAmqp(this.agora()),
+          messageId: contexto.messageId,
+          type: tipo,
+          correlationId,
+          replyTo: filaResposta,
+          expiration: String(this.opcoes.timeoutMs),
+          ...(Object.keys(headers).length === 0 ? {} : { headers }),
+        });
+        await Promise.race([aguardarConfirmacao(canal, this.opcoes.timeoutMs), prazo]);
       });
-      await Promise.race([aguardarConfirmacao(canal, this.opcoes.timeoutMs), prazo]);
       this.logger.info(contexto, `Consulta publicada na fila ${filaRequisicao}`);
       const valor = await Promise.race([resposta, prazo]);
       this.logger.info(
@@ -198,6 +234,23 @@ export class ClienteRpc<TResposta> {
       );
       return;
     }
+    const cabecalhos: unknown = mensagem.properties.headers;
+    void this.instrumentacao.aoConsumir(
+      contexto.filaResposta,
+      typeof cabecalhos === 'object' && cabecalhos !== null
+        ? (cabecalhos as Readonly<Record<string, unknown>>)
+        : undefined,
+      async () => this.tratarResposta(canal, correlationId, mensagem, contexto, pendente),
+    );
+  }
+
+  private tratarResposta(
+    canal: ConfirmChannel,
+    correlationId: string,
+    mensagem: ConsumeMessage,
+    contexto: ContextoSolicitacao,
+    pendente: Pendente<TResposta> | undefined,
+  ): ResultadoConsumoRpc {
     this.confirmar(canal, mensagem, contexto);
 
     const recebida: unknown = mensagem.properties.correlationId;
@@ -206,15 +259,15 @@ export class ClienteRpc<TResposta> {
         { ...contexto, correlationIdRecebido: typeof recebida === 'string' ? recebida : null },
         'Resposta com correlationId inesperado ignorada',
       );
-      return;
+      return 'descartada';
     }
     if (!pendente) {
-      return;
+      return 'descartada';
     }
     const decodificacao = decodificar(mensagem.content);
     if (decodificacao.valido && this.opcoes.validarResposta(decodificacao.valor)) {
       pendente.resolver(decodificacao.valor);
-      return;
+      return 'ack';
     }
     pendente.falhar(
       new ErroMensageria(
@@ -222,6 +275,7 @@ export class ClienteRpc<TResposta> {
         `Resposta fora do contrato recebida na fila ${contexto.filaResposta}`,
       ),
     );
+    return 'descartada';
   }
 
   private confirmar(

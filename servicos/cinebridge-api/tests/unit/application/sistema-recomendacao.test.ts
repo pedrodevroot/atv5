@@ -24,6 +24,48 @@ function criarSistema() {
   return { sistema, barramento, registro, canais };
 }
 
+describe('SistemaRecomendacao: estratégia principal dinâmica', () => {
+  it('começa no recomendador do tipo e aceita trocar e voltar', () => {
+    const { sistema } = criarSistema();
+
+    expect(sistema.estrategiaPrincipal).toBe('recomendador-do-tipo');
+    sistema.definirEstrategiaPrincipal('regras-orcamento');
+    expect(sistema.estrategiaPrincipal).toBe('regras-orcamento');
+    sistema.definirEstrategiaPrincipal(null);
+    expect(sistema.estrategiaPrincipal).toBe('recomendador-do-tipo');
+    sistema.definirEstrategiaPrincipal('regras-orcamento');
+    sistema.definirEstrategiaPrincipal('recomendador-do-tipo');
+    expect(sistema.estrategiaPrincipal).toBe('recomendador-do-tipo');
+  });
+
+  it('recusa estratégia desconhecida sem alterar a atual', () => {
+    const { sistema } = criarSistema();
+    sistema.definirEstrategiaPrincipal('regras-orcamento');
+
+    let codigo: unknown;
+    try {
+      sistema.definirEstrategiaPrincipal('inexistente');
+    } catch (erro) {
+      codigo = (erro as { codigo?: unknown }).codigo;
+    }
+
+    expect(codigo).toBe('ESTRATEGIA_DESCONHECIDA');
+    expect(sistema.estrategiaPrincipal).toBe('regras-orcamento');
+  });
+
+  it('a sugestão usa a principal enquanto existir e volta à regra por orçamento depois', () => {
+    const { sistema } = criarSistema();
+    const padrao = sistema.estrategiaSugerida('FICCAO', 500_000);
+
+    sistema.definirEstrategiaPrincipal('filtragem-colaborativa');
+    expect(sistema.estrategiaSugerida('FICCAO', 500_000)).toBe('filtragem-colaborativa');
+    expect(sistema.estrategiaSugerida('DOCUMENTARIO', 10)).toBe('filtragem-colaborativa');
+
+    sistema.definirEstrategiaPrincipal(null);
+    expect(sistema.estrategiaSugerida('FICCAO', 500_000)).toBe(padrao);
+  });
+});
+
 describe('SistemaRecomendacao (classe do diagrama)', () => {
   it('definirEstrategia troca o algoritmo e executarRecomendacao aplica a estratégia atual', async () => {
     const { sistema, registro } = criarSistema();

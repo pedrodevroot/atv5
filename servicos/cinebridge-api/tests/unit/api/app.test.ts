@@ -2,6 +2,7 @@ import Type from 'typebox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { construirApp, type App } from '../../../src/app.js';
 import { ConsultarSaude } from '../../../src/application/use-cases/consultar-saude.js';
+import { criarMetricas } from '../../../src/infrastructure/observabilidade/metricas.js';
 import { criarCasosMemoria } from '../../fixtures/api.js';
 
 describe('API HTTP', () => {
@@ -209,5 +210,42 @@ describe('API HTTP', () => {
 
     expect(resposta.statusCode).toBe(409);
     expect(resposta.json()).toEqual({ codigo: 'CONFLITO', mensagem: 'Recurso em conflito' });
+  });
+});
+
+describe('API HTTP: observabilidade', () => {
+  const dependencias = () => ({
+    consultarSaude: new ConsultarSaude([]),
+    casos: criarCasosMemoria().casos,
+  });
+
+  it('expõe /metrics, conta as rotas de negócio e não conta /health nem /metrics', async () => {
+    const metricas = criarMetricas({ servico: 'cinebridge-api' });
+    const app = await construirApp(dependencias(), { metricas });
+
+    await app.inject({ method: 'GET', url: '/health' });
+    await app.inject({ method: 'GET', url: '/rota-que-nao-existe' });
+    const resposta = await app.inject({ method: 'GET', url: '/metrics' });
+    await app.close();
+
+    expect(resposta.statusCode).toBe(200);
+    expect(resposta.headers['content-type']).toContain('text/plain');
+    expect(resposta.body).toContain('cinebridge_http_requisicoes_total');
+    expect(resposta.body).toContain('servico="cinebridge-api"');
+    expect(resposta.body).toContain('rota="nao_encontrada"');
+    expect(resposta.body).not.toContain('rota="/health"');
+    expect(resposta.body).not.toContain('rota="/metrics"');
+  });
+
+  it('usa o texto agregado quando a obtenção das métricas é injetada', async () => {
+    const app = await construirApp(dependencias(), {
+      metricas: criarMetricas({ servico: 'cinebridge-api' }),
+      obterTextoMetricas: () => Promise.resolve('# agregado\n'),
+    });
+
+    const resposta = await app.inject({ method: 'GET', url: '/metrics' });
+    await app.close();
+
+    expect(resposta.body).toBe('# agregado\n');
   });
 });

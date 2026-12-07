@@ -12,6 +12,7 @@ import {
   EncaminhadorEventosProjeto,
   type OpcoesEncaminhador,
 } from './application/observers/encaminhador-eventos-projeto.js';
+import { ColetorMetricasNegocio } from './application/observers/coletor-metricas-negocio.js';
 import { NotificadorEmail } from './application/observers/notificador-email.js';
 import { NotificadorInterno } from './application/observers/notificador-interno.js';
 import { PublicadorIntegracao } from './application/observers/publicador-integracao.js';
@@ -22,6 +23,7 @@ import type {
   RegistroAuditoria,
   ServicoEmail,
 } from './application/ports/canais-saida.js';
+import type { ControleAmostragem } from './application/ports/controle-amostragem.js';
 import type { Logger } from './application/ports/logger.js';
 import type { Observador, Sujeito } from './application/ports/observador.js';
 import type { PublicadorAtualizacoesProjeto } from './application/ports/publicador-atualizacoes-projeto.js';
@@ -39,6 +41,7 @@ import { RegistroEstrategias } from './application/strategies/registro-estrategi
 import { RegrasOrcamento } from './application/strategies/regras-orcamento.js';
 import { SimilaridadeCosseno } from './application/strategies/similaridade-cosseno.js';
 import { relogioDoSistema, type Relogio } from './application/ports/relogio.js';
+import { AplicarConfiguracaoDinamica } from './application/use-cases/aplicar-configuracao-dinamica.js';
 import { ORIGEM_EXPIRACAO } from './application/use-cases/casos-equipe.js';
 import { criarCasosDeUso } from './application/use-cases/casos-de-uso.js';
 import { ConsultarSaude } from './application/use-cases/consultar-saude.js';
@@ -48,6 +51,7 @@ import {
   ehRespostaProfissionais,
   type RespostaProfissionais,
 } from './contratos/consulta-profissionais.js';
+import { ESTRATEGIA_DO_TIPO } from './contratos/configuracao-dinamica.js';
 import { FILAS, PREFIXO_FILA_RESPOSTA } from './contratos/mensageria.js';
 import {
   criarAdaptadorArmazenamento,
@@ -58,13 +62,29 @@ import { FonteCadastroAdaptada } from './infrastructure/adaptadores/profissional
 import { ConexaoBanco } from './infrastructure/database/conexao-banco.js';
 import { criarDataSource } from './infrastructure/database/data-source.js';
 import { VerificadorBanco } from './infrastructure/database/verificador-banco.js';
-import { criarLogger } from './infrastructure/logging/opcoes-logger.js';
+import { NOME_SERVICO, criarLogger } from './infrastructure/logging/opcoes-logger.js';
 import { BarramentoEventosEmMemoria } from './infrastructure/messaging/barramento-eventos-memoria.js';
 import { ClienteRpc } from './infrastructure/mensageria/rabbitmq/cliente-rpc.js';
-import { ConexaoRabbitMQ } from './infrastructure/mensageria/rabbitmq/conexao-rabbitmq.js';
+import {
+  ConexaoRabbitMQ,
+  SEM_INSTRUMENTACAO,
+  type InstrumentacaoMensageria,
+} from './infrastructure/mensageria/rabbitmq/conexao-rabbitmq.js';
+import { ConsumidorConfiguracaoDinamica } from './infrastructure/mensageria/rabbitmq/consumidor-configuracao-dinamica.js';
 import { PublicadorAtualizacoesProjetoRabbitMQ } from './infrastructure/mensageria/rabbitmq/publicador-atualizacoes-projeto.js';
 import { PublicadorConfirmado } from './infrastructure/mensageria/rabbitmq/publicador-confirmado.js';
 import { VerificadorRabbitMQ } from './infrastructure/mensageria/rabbitmq/verificador-rabbitmq.js';
+import { MedidorRecomendacaoPrometheus } from './infrastructure/metricas/medidor-recomendacao-prometheus.js';
+import {
+  criarContadorConsultasCache,
+  registrarMedidorEntradasCache,
+} from './infrastructure/metricas/metricas-cache.js';
+import { MedidoresConfiguracaoPrometheus } from './infrastructure/metricas/metricas-configuracao.js';
+import { criarRegistroMetricasNegocio } from './infrastructure/metricas/metricas-negocio.js';
+import { registrarMedidorPrecisao } from './infrastructure/metricas/precisao-recomendacao.js';
+import { criarInstrumentacaoMensageria } from './infrastructure/observabilidade/instrumentacao-mensageria.js';
+import { criarMetricas, type Metricas } from './infrastructure/observabilidade/metricas.js';
+import { AmostradorAjustavel } from './infrastructure/observabilidade/rastreamento.js';
 import {
   CaixaMensagensMemoria,
   PublicadorExternoMemoria,
@@ -130,6 +150,11 @@ export interface Container extends DependenciasApi {
   readonly depositoObjetos: DepositoObjetosTypeorm;
   readonly livroTransacoes: LivroTransacoesTypeorm;
   readonly cacheRecomendacoes: CacheRecomendacoes;
+  readonly metricas: Metricas;
+  readonly medidorPrecisao: ReturnType<typeof registrarMedidorPrecisao>;
+  readonly medidoresConfiguracao: MedidoresConfiguracaoPrometheus;
+  readonly aplicarConfiguracao: AplicarConfiguracaoDinamica;
+  readonly consumidorConfiguracao: ConsumidorConfiguracaoDinamica;
   readonly decoradores: MontadorDecoradores;
   readonly barramento: BarramentoEventosEmMemoria;
   readonly canais: CanaisSaidaContainer;
@@ -181,18 +206,21 @@ export const TOPICOS_PRODUCAO = ['financeiro.equipe-formada'] as const;
 
 export interface DependenciasObservadoresProducao extends DependenciasObservadores {
   readonly encaminhador: EncaminhadorEventosProjeto;
+  readonly coletor?: ColetorMetricasNegocio;
 }
 
 export function criarObservadoresProducao({
   canais,
   atualizador,
   encaminhador,
+  coletor,
 }: DependenciasObservadoresProducao): Observador[] {
   return [
     new AuditoriaRecomendacao(canais.auditoria, new Set([atualizador.nome, ORIGEM_EXPIRACAO])),
     atualizador,
     encaminhador,
     new PublicadorIntegracao(canais.publicador, TOPICOS_PRODUCAO),
+    ...(coletor ? [coletor] : []),
   ];
 }
 
@@ -208,12 +236,14 @@ export interface OpcoesContainer {
   readonly cadastroProfissionais?: CadastroInterno;
   readonly publicadorAtualizacoes?: PublicadorAtualizacoesProjeto;
   readonly encaminhamento?: Omit<OpcoesEncaminhador, 'logger'>;
+  readonly controleAmostragem?: ControleAmostragem;
 }
 
 export function criarCadastroRemoto(
   config: Config,
   mensageria: ConexaoRabbitMQ,
   logger: Pino,
+  instrumentacao: InstrumentacaoMensageria = SEM_INSTRUMENTACAO,
 ): CadastroProfissionaisRemoto {
   return new CadastroProfissionaisRemoto(
     new ClienteRpc<RespostaProfissionais>(
@@ -223,6 +253,7 @@ export function criarCadastroRemoto(
         prefixoResposta: PREFIXO_FILA_RESPOSTA,
         timeoutMs: config.resiliencia.cadastroTimeoutMs,
         validarResposta: ehRespostaProfissionais,
+        instrumentacao,
       },
       logger,
     ),
@@ -235,6 +266,10 @@ export function criarContainer(
   opcoes: OpcoesContainer = {},
 ): Container {
   const relogio = opcoes.relogio ?? relogioDoSistema;
+  const metricas = criarMetricas({ servico: NOME_SERVICO });
+  const instrumentacao = criarInstrumentacaoMensageria(metricas);
+  const controleAmostragem =
+    opcoes.controleAmostragem ?? new AmostradorAjustavel(config.rastreamento.amostragem);
   const dataSource = criarDataSource(config.banco);
   const conexao = new ConexaoBanco(dataSource);
   const mensageria =
@@ -254,12 +289,13 @@ export function criarContainer(
   const publicadorMensageria = new PublicadorConfirmado(mensageria, logger, {
     limiteConexaoMs: config.mensageria.publicacaoTimeoutMs,
     limiteConfirmacaoMs: config.mensageria.publicacaoTimeoutMs,
+    instrumentacao,
   });
   const verificadorRabbitMQ = new VerificadorRabbitMQ(mensageria);
   const parametros = resolverParametros();
   const registroEstrategias = criarRegistroEstrategias();
   const cadastroInterno =
-    opcoes.cadastroProfissionais ?? criarCadastroRemoto(config, mensageria, logger);
+    opcoes.cadastroProfissionais ?? criarCadastroRemoto(config, mensageria, logger, instrumentacao);
   const adaptadorProfissional = criarAdaptadorProfissional(
     config.integracoes.profissionais,
     cadastroInterno,
@@ -298,7 +334,9 @@ export function criarContainer(
     ttlMs: config.recomendacao.cacheTtlMs,
     maximo: config.recomendacao.cacheMaximo,
     relogio,
+    aoConsultar: criarContadorConsultasCache(metricas),
   });
+  registrarMedidorEntradasCache(metricas, cacheRecomendacoes);
   const decoradores = new MontadorDecoradores(
     {
       cache: cacheRecomendacoes,
@@ -333,7 +371,32 @@ export function criarContainer(
     sujeito: barramento,
     parametros,
     relogio,
+    medidor: new MedidorRecomendacaoPrometheus(metricas),
   });
+  const medidoresConfiguracao = new MedidoresConfiguracaoPrometheus(
+    metricas,
+    [...registroEstrategias.nomes, ESTRATEGIA_DO_TIPO],
+    {
+      revisao: 0,
+      estrategiaPrincipal: ESTRATEGIA_DO_TIPO,
+      cacheTtlMs: cacheRecomendacoes.ttlMs,
+      cacheMaximo: cacheRecomendacoes.maximo,
+      amostragem: controleAmostragem.razao,
+    },
+  );
+  const aplicarConfiguracao = new AplicarConfiguracaoDinamica({
+    sistema,
+    cache: cacheRecomendacoes,
+    amostragem: controleAmostragem,
+    medidores: medidoresConfiguracao,
+    logger,
+  });
+  const consumidorConfiguracao = new ConsumidorConfiguracaoDinamica(
+    mensageria,
+    aplicarConfiguracao,
+    logger,
+    { instrumentacao },
+  );
   sistema.configurarAdaptadores(
     criarAdaptadorArmazenamento(
       config.integracoes.armazenamento,
@@ -357,7 +420,14 @@ export function criarContainer(
   );
   registrarObservadores(
     barramento,
-    criarObservadoresProducao({ canais, atualizador, encaminhador }),
+    criarObservadoresProducao({
+      canais,
+      atualizador,
+      encaminhador,
+      coletor: new ColetorMetricasNegocio(
+        criarRegistroMetricasNegocio(metricas, registroEstrategias.nomes),
+      ),
+    }),
   );
   const casos = criarCasosDeUso(
     {
@@ -400,12 +470,18 @@ export function criarContainer(
     depositoObjetos,
     livroTransacoes,
     cacheRecomendacoes,
+    metricas,
+    medidorPrecisao: registrarMedidorPrecisao(metricas),
+    medidoresConfiguracao,
+    aplicarConfiguracao,
+    consumidorConfiguracao,
     decoradores,
     barramento,
     canais,
     async encerrar() {
       conexao.parar();
       await barramento.aguardarEntregas();
+      await consumidorConfiguracao.parar();
       await mensageria.encerrar();
       if (dataSource.isInitialized) {
         await dataSource.destroy();

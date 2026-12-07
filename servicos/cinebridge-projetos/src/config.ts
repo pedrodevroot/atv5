@@ -11,6 +11,9 @@ const EsquemaAmbiente = Type.Object({
   HOST: Type.String({ minLength: 1, default: '0.0.0.0' }),
   PORT: Type.Integer({ minimum: 0, maximum: 65535, default: 3002 }),
   LOG_LEVEL: Type.Enum(NIVEIS_LOG, { default: 'info' }),
+  OTEL_EXPORTER_OTLP_ENDPOINT: Type.String({ minLength: 1, default: 'http://localhost:4318' }),
+  RASTREAMENTO_ATIVO: Type.Boolean({ default: true }),
+  RASTREAMENTO_AMOSTRAGEM: Type.Number({ minimum: 0, maximum: 1, default: 1 }),
   DB_HOST: Type.String({ minLength: 1, default: 'localhost' }),
   DB_PORT: Type.Integer({ minimum: 1, maximum: 65535, default: 5432 }),
   DB_USER: Type.String({ minLength: 1 }),
@@ -57,10 +60,17 @@ export interface ConfigRabbitMQ {
   atrasoNovaTentativaMs: number;
 }
 
+export interface ConfigRastreamento {
+  ativo: boolean;
+  endpointOtlp: string;
+  amostragem: number;
+}
+
 export interface Config {
   ambiente: (typeof AMBIENTES)[number];
   servidor: { host: string; porta: number };
   log: { nivel: NivelLog };
+  rastreamento: ConfigRastreamento;
   banco: ConfigBanco;
   rabbitmq: ConfigRabbitMQ;
 }
@@ -104,6 +114,11 @@ function mapearConfig(ambiente: Ambiente): Config {
     ambiente: ambiente.NODE_ENV,
     servidor: { host: ambiente.HOST, porta: ambiente.PORT },
     log: { nivel: ambiente.LOG_LEVEL },
+    rastreamento: {
+      ativo: ambiente.RASTREAMENTO_ATIVO,
+      endpointOtlp: ambiente.OTEL_EXPORTER_OTLP_ENDPOINT,
+      amostragem: ambiente.RASTREAMENTO_AMOSTRAGEM,
+    },
     banco: {
       host: ambiente.DB_HOST,
       porta: ambiente.DB_PORT,

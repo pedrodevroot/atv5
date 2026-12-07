@@ -6,23 +6,36 @@ import type { RankingPorPapel, RecomendacaoStrategy } from '../estrategia-recome
 import type { ParametrosRecomendacao } from '../parametros-recomendacao.js';
 import { DecoradorRecomendacao } from './decorador-recomendacao.js';
 
+export type ResultadoConsultaCache = 'acerto' | 'falha';
+
 export interface OpcoesCacheRecomendacoes {
   readonly ttlMs: number;
   readonly maximo: number;
   readonly relogio?: Relogio;
+  readonly aoConsultar?: (resultado: ResultadoConsultaCache) => void;
+}
+
+export interface ParametrosCache {
+  readonly ttlMs: number;
+  readonly maximo: number;
 }
 
 interface EntradaCache {
   readonly ranking: RankingPorPapel;
-  readonly expiraEm: number;
+  readonly guardadoEm: number;
 }
 
 export class CacheRecomendacoes {
   private readonly entradas = new Map<string, EntradaCache>();
   private _acertos = 0;
   private _falhas = 0;
+  private _ttlMs: number;
+  private _maximo: number;
 
-  constructor(private readonly opcoes: OpcoesCacheRecomendacoes) {}
+  constructor(private readonly opcoes: OpcoesCacheRecomendacoes) {
+    this._ttlMs = opcoes.ttlMs;
+    this._maximo = opcoes.maximo;
+  }
 
   get acertos(): number {
     return this._acertos;
@@ -36,29 +49,50 @@ export class CacheRecomendacoes {
     return this.entradas.size;
   }
 
+  get ttlMs(): number {
+    return this._ttlMs;
+  }
+
+  get maximo(): number {
+    return this._maximo;
+  }
+
   obter(chave: string): RankingPorPapel | undefined {
     const entrada = this.entradas.get(chave);
-    if (entrada && entrada.expiraEm > this.agora()) {
+    if (entrada && entrada.guardadoEm + this._ttlMs > this.agora()) {
       this._acertos += 1;
+      this.opcoes.aoConsultar?.('acerto');
       return entrada.ranking;
     }
     this.entradas.delete(chave);
     this._falhas += 1;
+    this.opcoes.aoConsultar?.('falha');
     return undefined;
   }
 
   guardar(chave: string, ranking: RankingPorPapel): void {
-    if (this.entradas.size >= this.opcoes.maximo) {
-      const maisAntiga = this.entradas.keys().next();
-      if (!maisAntiga.done) {
-        this.entradas.delete(maisAntiga.value);
-      }
-    }
-    this.entradas.set(chave, { ranking, expiraEm: this.agora() + this.opcoes.ttlMs });
+    this.descartarMaisAntigas(this._maximo - 1);
+    this.entradas.set(chave, { ranking, guardadoEm: this.agora() });
+  }
+
+  reconfigurar(parametros: ParametrosCache): void {
+    this._ttlMs = parametros.ttlMs;
+    this._maximo = parametros.maximo;
+    this.descartarMaisAntigas(this._maximo);
   }
 
   limpar(): void {
     this.entradas.clear();
+  }
+
+  private descartarMaisAntigas(limite: number): void {
+    while (this.entradas.size > Math.max(limite, 0)) {
+      const maisAntiga = this.entradas.keys().next();
+      if (maisAntiga.done) {
+        return;
+      }
+      this.entradas.delete(maisAntiga.value);
+    }
   }
 
   private agora(): number {

@@ -2,6 +2,7 @@ import type {
   CadastroProfissionais,
   ResumoProfissional,
 } from '../../application/ports/cadastro-profissionais.js';
+import type { ContagemEspecialidade } from '../../application/ports/medidas-profissionais.js';
 import type { ProfissionalCompletoRow } from '../../contratos/consulta-profissionais.js';
 import type { Papel } from '../../domain/catalogo.js';
 import { inserirEmBlocos, type ExecutorSql } from './insercao.js';
@@ -31,6 +32,12 @@ FROM profissional
 WHERE ativo AND ($1::text IS NULL OR $1::text = ANY(especialidades))
 ORDER BY nota_media DESC, total_avaliacoes DESC, id
 LIMIT $2`;
+
+export const CONTAR_POR_ESPECIALIDADE = `
+SELECT e AS especialidade, count(*) AS total
+FROM profissional, unnest(especialidades) AS e
+GROUP BY e
+ORDER BY e`;
 
 const COLUNAS_PROFISSIONAL = [
   'id',
@@ -117,6 +124,16 @@ export class RepositorioProfissionais implements CadastroProfissionais {
       'SELECT count(*) AS total FROM profissional',
     );
     return Number(resultado.rows[0]?.total ?? 0);
+  }
+
+  async contarPorEspecialidade(): Promise<readonly ContagemEspecialidade[]> {
+    const resultado = await this.pool.query<{ especialidade: string; total: string }>(
+      CONTAR_POR_ESPECIALIDADE,
+    );
+    return resultado.rows.map((linha) => ({
+      especialidade: linha.especialidade,
+      total: Number(linha.total),
+    }));
   }
 
   async salvarLote(

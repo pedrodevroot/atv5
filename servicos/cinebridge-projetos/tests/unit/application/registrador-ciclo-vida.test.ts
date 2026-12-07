@@ -69,8 +69,13 @@ describe('RegistradorCicloVida', () => {
     expect(repositorio.marcarPublicado).toHaveBeenCalledWith(ATUALIZACAO.id);
     expect(ordem).toEqual(['publicar', 'marcar']);
     expect(logger.info).toHaveBeenCalledWith(
+      expect.not.objectContaining({ correlacaoId: expect.anything() as unknown }),
+      'Ciclo de vida do projeto registrado',
+    );
+    expect(logger.info).toHaveBeenCalledWith(
       expect.objectContaining({
         projetoId: 'projeto-1',
+        idRequisicao: 'req-1',
         motivo: 'RECOMENDACAO_GERADA',
         status: 'CRIADO',
         eventoSaida: 'PROJETO_CRIADO',

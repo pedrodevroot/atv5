@@ -6,6 +6,10 @@ import { Recomendacao } from '../../domain/entidades/recomendacao.js';
 import type { Papel } from '../../domain/enums/papel.js';
 import { ErroAplicacao } from '../erros/erro-aplicacao.js';
 import type { FabricaProjeto } from '../familias/fabrica-projeto.js';
+import {
+  SEM_MEDIDOR_RECOMENDACAO,
+  type MedidorRecomendacao,
+} from '../ports/medidor-recomendacao.js';
 import { relogioDoSistema, type Relogio } from '../ports/relogio.js';
 import type {
   CriteriosBusca,
@@ -67,6 +71,7 @@ export abstract class OrquestradorEquipe<
     protected readonly repositorio: RepositorioProfissionais,
     protected readonly fabrica: FabricaProjeto,
     protected readonly relogio: Relogio = relogioDoSistema,
+    protected readonly medidor: MedidorRecomendacao = SEM_MEDIDOR_RECOMENDACAO,
   ) {
     if (this.orquestrar !== OrquestradorEquipe.prototype.orquestrar) {
       throw new ErroAplicacao(
@@ -211,7 +216,11 @@ export abstract class OrquestradorEquipe<
     entrada: EntradaResolvida<TEntrada>,
     candidatos: readonly Profissional[],
   ): RankingPorPapel {
-    return entrada.estrategia.recomendar(entrada.projeto, candidatos, entrada.parametros);
+    return this.medidor.medir(
+      entrada.estrategia.nome,
+      () => entrada.estrategia.recomendar(entrada.projeto, candidatos, entrada.parametros),
+      { candidatos: candidatos.length },
+    );
   }
 
   private registrarRecomendacoes(

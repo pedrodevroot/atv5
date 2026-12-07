@@ -7,6 +7,7 @@ export function rotasSaude(consultarSaude: ConsultarSaude): FastifyPluginAsyncTy
     app.get(
       '/health',
       {
+        logLevel: 'warn',
         schema: {
           tags: ['saude'],
           summary: 'Verifica o estado do serviço e das dependências',

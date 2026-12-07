@@ -158,6 +158,67 @@ describe('CacheDecorator', () => {
   });
 });
 
+describe('CacheRecomendacoes reconfigurável', () => {
+  it('informa acertos e falhas por consulta e expõe ttl e máximo atuais', () => {
+    const consultas: string[] = [];
+    const cache = new CacheRecomendacoes({
+      ttlMs: 1_000,
+      maximo: 4,
+      aoConsultar: (resultado) => consultas.push(resultado),
+    });
+
+    cache.obter('a');
+    cache.guardar('a', new Map());
+    cache.obter('a');
+
+    expect(consultas).toEqual(['falha', 'acerto']);
+    expect(cache.ttlMs).toBe(1_000);
+    expect(cache.maximo).toBe(4);
+  });
+
+  it('reduzir o TTL expira de imediato as entradas mais velhas que o novo valor', () => {
+    let agora = 0;
+    const cache = new CacheRecomendacoes({
+      ttlMs: 10_000,
+      maximo: 10,
+      relogio: () => new Date(agora),
+    });
+    cache.guardar('a', new Map());
+    agora = 2_000;
+
+    expect(cache.obter('a')).toBeDefined();
+    cache.reconfigurar({ ttlMs: 1_000, maximo: 10 });
+
+    expect(cache.ttlMs).toBe(1_000);
+    expect(cache.obter('a')).toBeUndefined();
+  });
+
+  it('reduzir a capacidade descarta já as entradas mais antigas', () => {
+    const cache = new CacheRecomendacoes({ ttlMs: 10_000, maximo: 5 });
+    for (const chave of ['a', 'b', 'c', 'd']) {
+      cache.guardar(chave, new Map());
+    }
+
+    cache.reconfigurar({ ttlMs: 10_000, maximo: 2 });
+
+    expect(cache.maximo).toBe(2);
+    expect(cache.tamanho).toBe(2);
+    expect(cache.obter('a')).toBeUndefined();
+    expect(cache.obter('d')).toBeDefined();
+  });
+
+  it('aumentar a capacidade passa a guardar mais entradas', () => {
+    const cache = new CacheRecomendacoes({ ttlMs: 10_000, maximo: 1 });
+    cache.reconfigurar({ ttlMs: 10_000, maximo: 3 });
+
+    for (const chave of ['a', 'b', 'c']) {
+      cache.guardar(chave, new Map());
+    }
+
+    expect(cache.tamanho).toBe(3);
+  });
+});
+
 describe('AuditoriaDecorator', () => {
   it('registra cada chamada com o tempo de resposta e o resultado', () => {
     const { base, entradas, auditoria, projeto, cadastro } = ambiente();

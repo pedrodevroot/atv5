@@ -96,6 +96,27 @@ describe('Demonstração do Template Method: o fluxo principal é invariável', 
     );
   });
 
+  it('o passo ranquear passa pelo medidor com o nome da estratégia e o número de candidatos', async () => {
+    const { repositorio, parametros, cosseno } = criarAmbienteOrquestracao();
+    const medidas: { estrategia: string; candidatos: number | undefined }[] = [];
+    const orquestrador = new OrquestradorPadrao(repositorio, fabricaFiccao, relogioFixo, {
+      medir: (estrategia, acao, atributos) => {
+        medidas.push({ estrategia, candidatos: atributos?.candidatos });
+        return acao();
+      },
+    });
+
+    const resultado = await orquestrador.orquestrar({
+      projeto: criarProjetoDemonstracao(),
+      estrategia: cosseno,
+      parametros,
+    });
+
+    expect(resultado.etapas).toEqual(ORDEM_ETAPAS);
+    expect(medidas.map((medida) => medida.estrategia)).toEqual(['similaridade-cosseno']);
+    expect(medidas[0]?.candidatos).toBeGreaterThan(0);
+  });
+
   it('uma falha em validarRestricoes interrompe o fluxo antes de buscar e ranquear', async () => {
     const { repositorio, parametros, cosseno } = criarAmbienteOrquestracao();
     const espiao = new OrquestradorEspiao(repositorio, fabricaFiccao, relogioFixo);

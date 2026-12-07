@@ -12,6 +12,25 @@ export interface LoggerMensageria {
   error(dados: object, mensagem: string): void;
 }
 
+export interface InstrumentacaoMensageria {
+  aoPublicar<T>(
+    destino: string,
+    tipo: string,
+    headers: Record<string, unknown>,
+    publicar: () => Promise<T>,
+  ): Promise<T>;
+  aoConsumir<T>(
+    fila: string,
+    headers: Readonly<Record<string, unknown>> | undefined,
+    processar: () => Promise<T>,
+  ): Promise<T>;
+}
+
+export const SEM_INSTRUMENTACAO: InstrumentacaoMensageria = {
+  aoPublicar: (_destino, _tipo, _headers, publicar) => publicar(),
+  aoConsumir: (_fila, _headers, processar) => processar(),
+};
+
 export interface ConfigConexaoRabbitMQ {
   readonly host: string;
   readonly porta: number;

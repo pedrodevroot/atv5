@@ -19,6 +19,7 @@ export const ORIGENS_MENSAGEM = [
   'cinebridge-api',
   'cinebridge-profissionais',
   'cinebridge-projetos',
+  'cinebridge-governanca',
 ] as const;
 
 export type OrigemMensagem = (typeof ORIGENS_MENSAGEM)[number];

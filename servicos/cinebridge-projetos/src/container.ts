@@ -17,6 +17,9 @@ import { ConexaoRabbitMQ } from './infrastructure/mensageria/conexao-rabbitmq.js
 import { ConsumidorFila } from './infrastructure/mensageria/consumidor-fila.js';
 import { PublicadorConfirmado } from './infrastructure/mensageria/publicador-confirmado.js';
 import { VerificadorRabbitMQ } from './infrastructure/mensageria/verificador-rabbitmq.js';
+import { registrarMedidoresProjetos } from './infrastructure/metricas/metricas-projetos.js';
+import { criarInstrumentacaoMensageria } from './infrastructure/observabilidade/instrumentacao-mensageria.js';
+import { criarMetricas } from './infrastructure/observabilidade/metricas.js';
 
 export const NOME_SERVICO = 'cinebridge-projetos';
 export const MIGRACOES: readonly Migracao[] = MIGRACOES_PROJETOS;
@@ -34,8 +37,11 @@ export function criarContainer(config: Config, logger: Logger) {
   );
   const verificadorRabbitMQ = new VerificadorRabbitMQ(conexaoRabbitMQ);
 
+  const metricas = criarMetricas({ servico: NOME_SERVICO });
+  const instrumentacao = criarInstrumentacaoMensageria(metricas);
   const repositorioProjetos = new RepositorioProjetos(pool);
-  const publicador = new PublicadorConfirmado(conexaoRabbitMQ, logger);
+  const medidores = registrarMedidoresProjetos(metricas, repositorioProjetos, logger);
+  const publicador = new PublicadorConfirmado(conexaoRabbitMQ, logger, { instrumentacao });
   const registradorCicloVida = new RegistradorCicloVida(repositorioProjetos, publicador, logger);
 
   const consumidorAtualizacoes = new ConsumidorFila<AtualizacaoProjeto>(
@@ -45,6 +51,7 @@ export function criarContainer(config: Config, logger: Logger) {
       prefetch: config.rabbitmq.prefetch,
       validar: ehAtualizacaoProjeto,
       atrasoNovaTentativaMs: config.rabbitmq.atrasoNovaTentativaMs,
+      instrumentacao,
     },
     logger,
   );
@@ -56,6 +63,8 @@ export function criarContainer(config: Config, logger: Logger) {
 
   return {
     pool,
+    metricas,
+    medidores,
     conexaoRabbitMQ,
     verificadorRabbitMQ,
     verificadores,

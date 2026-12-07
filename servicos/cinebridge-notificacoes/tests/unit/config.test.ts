@@ -12,6 +12,33 @@ describe('carregarConfig', () => {
     expect(config.banco).toMatchObject({ usuario: 'usuario', porta: 5432 });
   });
 
+  it('aplica os padrões do rastreamento e aceita sobrescritas', () => {
+    expect(carregarConfig(OBRIGATORIAS).rastreamento).toEqual({
+      ativo: true,
+      endpointOtlp: 'http://localhost:4318',
+      amostragem: 1,
+    });
+
+    const config = carregarConfig({
+      ...OBRIGATORIAS,
+      RASTREAMENTO_ATIVO: 'false',
+      RASTREAMENTO_AMOSTRAGEM: '0.25',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://cinebridge-jaeger:4318',
+    });
+
+    expect(config.rastreamento).toEqual({
+      ativo: false,
+      endpointOtlp: 'http://cinebridge-jaeger:4318',
+      amostragem: 0.25,
+    });
+  });
+
+  it('rejeita amostragem fora do intervalo de 0 a 1', () => {
+    expect(() => carregarConfig({ ...OBRIGATORIAS, RASTREAMENTO_AMOSTRAGEM: '1.5' })).toThrow(
+      ErroConfiguracao,
+    );
+  });
+
   it('converte números vindos como texto', () => {
     const config = carregarConfig({ ...OBRIGATORIAS, PORT: '4000', DB_PORT: '5433' });
 

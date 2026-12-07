@@ -24,6 +24,7 @@ describe('criarOpcoesLogger', () => {
 
     expect(opcoes.transport).toBeUndefined();
     expect(opcoes.base).toEqual({ servico: 'cinebridge-profissionais' });
+    expect(opcoes.messageKey).toBe('mensagem');
   });
 
   it('cria o logger', () => {
@@ -48,6 +49,22 @@ describe('criarContainer', () => {
     await expect(container.verificadorRabbitMQ.verificar()).resolves.toBe(false);
     await container.encerrar();
     expect(container.conexaoRabbitMQ.encerrada).toBe(true);
+  });
+
+  it('registra as métricas comuns e as de domínio dos profissionais', async () => {
+    const config = carregarConfig({ ...OBRIGATORIAS, NODE_ENV: 'test' });
+    const container = criarContainer(config, criarLogger(config));
+
+    const nomes = container.metricas.registro.getMetricsAsArray().map((metrica) => metrica.name);
+
+    expect(nomes).toEqual(
+      expect.arrayContaining([
+        'cinebridge_http_requisicoes_total',
+        'cinebridge_profissionais_cadastrados',
+        'cinebridge_profissionais_por_especialidade',
+      ]),
+    );
+    await container.encerrar();
   });
 
   it('registra a migração do cadastro e o respondedor no consumidor de consulta-profissionais', async () => {

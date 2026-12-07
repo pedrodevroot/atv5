@@ -8,7 +8,9 @@ import type {
 } from '../../application/ports/observador-mensagem.js';
 import {
   DECLARACAO_FILA_DURAVEL,
+  SEM_INSTRUMENTACAO,
   type ConexaoRabbitMQ,
+  type InstrumentacaoMensageria,
   type LoggerMensageria,
 } from './conexao-rabbitmq.js';
 
@@ -18,12 +20,21 @@ export interface OpcoesConsumidorFila<T> {
   readonly validar: (valor: unknown) => valor is T;
   readonly atrasoNovaTentativaMs: number;
   readonly limiteDrenagemMs?: number;
+  readonly instrumentacao?: InstrumentacaoMensageria;
 }
 
 type Decodificacao =
   { readonly valido: true; readonly valor: unknown } | { readonly valido: false };
 
 type Confirmacao = 'ack' | 'descartar' | 'reenfileirar';
+
+export type ResultadoConsumo = 'ack' | 'nack' | 'descartada';
+
+const RESULTADO_CONFIRMACAO: Readonly<Record<Confirmacao, ResultadoConsumo>> = {
+  ack: 'ack',
+  descartar: 'descartada',
+  reenfileirar: 'nack',
+};
 
 interface ContextoMensagem {
   readonly fila: string;
@@ -70,6 +81,7 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
   private readonly emAndamento = new Set<Promise<void>>();
   private readonly esperasNovaTentativa = new Set<() => void>();
   private readonly limiteDrenagemMs: number;
+  private readonly instrumentacao: InstrumentacaoMensageria;
   private canalConsumo: ConfirmChannel | undefined;
   private etiqueta: string | undefined;
   private cancelarOuvinte: (() => void) | undefined;
@@ -82,6 +94,7 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
     private readonly logger: LoggerMensageria,
   ) {
     this.limiteDrenagemMs = opcoes.limiteDrenagemMs ?? 10_000;
+    this.instrumentacao = opcoes.instrumentacao ?? SEM_INSTRUMENTACAO;
   }
 
   get fila(): string {
@@ -251,6 +264,16 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
 
   private async processar(canal: ConfirmChannel, bruta: ConsumeMessage): Promise<void> {
     const propriedades = lerPropriedades(bruta);
+    await this.instrumentacao.aoConsumir(this.fila, propriedades.headers, () =>
+      this.tratar(canal, bruta, propriedades),
+    );
+  }
+
+  private async tratar(
+    canal: ConfirmChannel,
+    bruta: ConsumeMessage,
+    propriedades: PropriedadesMensagem,
+  ): Promise<ResultadoConsumo> {
     const contexto: ContextoMensagem = {
       fila: this.fila,
       messageId: propriedades.messageId,
@@ -260,19 +283,16 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
     };
 
     if (this.parando) {
-      this.confirmar(canal, bruta, 'reenfileirar', contexto);
-      return;
+      return this.confirmar(canal, bruta, 'reenfileirar', contexto);
     }
 
     const decodificacao = decodificar(bruta.content);
     if (!decodificacao.valido) {
-      this.descartarInvalida(canal, bruta, contexto, 'JSON inválido');
-      return;
+      return this.descartarInvalida(canal, bruta, contexto, 'JSON inválido');
     }
     const valor = decodificacao.valor;
     if (!this.opcoes.validar(valor)) {
-      this.descartarInvalida(canal, bruta, contexto, 'fora do contrato');
-      return;
+      return this.descartarInvalida(canal, bruta, contexto, 'fora do contrato');
     }
 
     const falhas = await this.notificarObservadores({
@@ -282,8 +302,7 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
       reentregue: bruta.fields.redelivered,
     });
     if (falhas.length === 0) {
-      this.confirmar(canal, bruta, 'ack', contexto);
-      return;
+      return this.confirmar(canal, bruta, 'ack', contexto);
     }
 
     for (const falha of falhas) {
@@ -297,7 +316,7 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
       { ...contexto, atrasoMs: this.opcoes.atrasoNovaTentativaMs },
       'Mensagem devolvida à fila para nova tentativa',
     );
-    this.confirmar(canal, bruta, 'reenfileirar', contexto);
+    return this.confirmar(canal, bruta, 'reenfileirar', contexto);
   }
 
   private descartarInvalida(
@@ -305,9 +324,9 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
     mensagem: ConsumeMessage,
     contexto: ContextoMensagem,
     motivo: string,
-  ): void {
+  ): ResultadoConsumo {
     this.logger.warn({ ...contexto, motivo }, 'Mensagem inválida descartada');
-    this.confirmar(canal, mensagem, 'descartar', contexto);
+    return this.confirmar(canal, mensagem, 'descartar', contexto);
   }
 
   private confirmar(
@@ -315,7 +334,7 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
     mensagem: ConsumeMessage,
     confirmacao: Confirmacao,
     contexto: ContextoMensagem,
-  ): void {
+  ): ResultadoConsumo {
     try {
       if (confirmacao === 'ack') {
         canal.ack(mensagem);
@@ -328,6 +347,7 @@ export class ConsumidorFila<T> implements SujeitoMensagens<T> {
         'Não foi possível confirmar a mensagem; o RabbitMQ vai reentregá-la',
       );
     }
+    return RESULTADO_CONFIRMACAO[confirmacao];
   }
 
   private aguardarNovaTentativa(): Promise<void> {

@@ -8,14 +8,22 @@ import {
 import {
   CONFIG_RABBITMQ,
   criarConectorFalso,
+  criarInstrumentacaoFalsa,
   criarLoggerFalso,
   liberarTarefas,
+  type InstrumentacaoFalsa,
 } from './dubles-rabbitmq.js';
 
 const AGORA = new Date('2026-11-22T12:00:00.000Z');
 const INTERVALO = 1_000;
 
-async function montar(opcoes: { conectar?: boolean; limiteConfirmacaoMs?: number } = {}) {
+async function montar(
+  opcoes: {
+    conectar?: boolean;
+    limiteConfirmacaoMs?: number;
+    instrumentacao?: InstrumentacaoFalsa;
+  } = {},
+) {
   const conector = criarConectorFalso();
   const { logger, mensagens } = criarLoggerFalso();
   const conexao = new ConexaoRabbitMQ(CONFIG_RABBITMQ, logger, {
@@ -28,6 +36,7 @@ async function montar(opcoes: { conectar?: boolean; limiteConfirmacaoMs?: number
     ...(opcoes.limiteConfirmacaoMs === undefined
       ? {}
       : { limiteConfirmacaoMs: opcoes.limiteConfirmacaoMs }),
+    ...(opcoes.instrumentacao === undefined ? {} : { instrumentacao: opcoes.instrumentacao }),
   });
   if (opcoes.conectar ?? true) {
     await conexao.iniciar();
@@ -187,6 +196,124 @@ describe('PublicadorConfirmado.publicar', () => {
     await expect(
       publicador.publicar('fila-a', {}, { messageId: 'm2', type: 't' }),
     ).rejects.toMatchObject({ codigo: 'RABBITMQ_INDISPONIVEL' });
+  });
+});
+
+describe('PublicadorConfirmado com instrumentação', () => {
+  it('publica dentro da instrumentação e envia os cabeçalhos injetados', async () => {
+    const instrumentacao = criarInstrumentacaoFalsa();
+    const { publicador, canal } = await montar({ instrumentacao });
+
+    await publicador.publicar('fila-a', {}, { messageId: 'm', type: 'T', headers: { h: 1 } });
+
+    expect(instrumentacao.publicacoes).toEqual([{ destino: 'fila-a', tipo: 'T' }]);
+    expect(canal().publicacoes[0]?.propriedades.headers).toEqual({
+      h: 1,
+      traceparent: expect.stringMatching(/^00-/) as string,
+    });
+  });
+
+  it('instrumenta a resposta com o tipo padrão quando não há type', async () => {
+    const instrumentacao = criarInstrumentacaoFalsa();
+    const { publicador, canal } = await montar({ instrumentacao });
+
+    await publicador.responder('volta', 'c1', {});
+
+    expect(instrumentacao.publicacoes).toEqual([{ destino: 'volta', tipo: 'resposta' }]);
+    expect(canal().publicacoes[0]?.propriedades.headers).toHaveProperty('traceparent');
+  });
+});
+
+describe('PublicadorConfirmado.publicarNaExchange', () => {
+  it('declara a exchange topic uma vez por canal e publica persistente com a chave', async () => {
+    const instrumentacao = criarInstrumentacaoFalsa();
+    const { publicador, canal, mensagens } = await montar({ instrumentacao });
+
+    await publicador.publicarNaExchange(
+      'cinebridge.governanca',
+      'configuracao.cinebridge-api',
+      { revisao: 1 },
+      { messageId: 'g1', type: 'CONFIGURACAO_ALTERADA', correlationId: 'c1', expiration: '60000' },
+    );
+    await publicador.publicarNaExchange(
+      'cinebridge.governanca',
+      'configuracao.cinebridge-api',
+      { revisao: 2 },
+      { messageId: 'g2', type: 'CONFIGURACAO_ALTERADA' },
+    );
+
+    expect(canal().exchanges).toEqual([
+      { exchange: 'cinebridge.governanca', tipo: 'topic', opcoes: { durable: true } },
+    ]);
+    expect(canal().declaracoes).toEqual([]);
+    expect(canal().publicacoesExchange[0]).toEqual({
+      exchange: 'cinebridge.governanca',
+      chave: 'configuracao.cinebridge-api',
+      conteudo: { revisao: 1 },
+      propriedades: {
+        persistent: true,
+        contentType: 'application/json',
+        contentEncoding: 'utf-8',
+        timestamp: timestampAmqp(AGORA),
+        messageId: 'g1',
+        type: 'CONFIGURACAO_ALTERADA',
+        correlationId: 'c1',
+        expiration: '60000',
+        headers: { traceparent: expect.stringMatching(/^00-/) as string },
+      },
+    });
+    expect(canal().publicacoesExchange[1]?.propriedades).not.toHaveProperty('correlationId');
+    expect(instrumentacao.publicacoes).toEqual([
+      { destino: 'cinebridge.governanca', tipo: 'CONFIGURACAO_ALTERADA' },
+      { destino: 'cinebridge.governanca', tipo: 'CONFIGURACAO_ALTERADA' },
+    ]);
+    expect(mensagens('info')).toContain(
+      'Mensagem publicada na exchange cinebridge.governanca com a chave configuracao.cinebridge-api',
+    );
+  });
+
+  it('publica sem cabeçalhos quando não há instrumentação nem headers', async () => {
+    const { publicador, canal } = await montar();
+
+    await publicador.publicarNaExchange('ex', 'chave', {}, { messageId: 'm', type: 't' });
+
+    expect(canal().publicacoesExchange[0]?.propriedades).not.toHaveProperty('headers');
+  });
+
+  it('registra e propaga a falha de confirmação', async () => {
+    const { publicador, canal, mensagens } = await montar();
+    canal().falhaConfirmacao = new Error('message nacked');
+
+    await expect(
+      publicador.publicarNaExchange('ex', 'chave', {}, { messageId: 'm', type: 't' }),
+    ).rejects.toMatchObject({ codigo: 'PUBLICACAO_NAO_CONFIRMADA' });
+    expect(mensagens('error')).toContain('Falha ao publicar na exchange ex');
+  });
+
+  it('rejeita com RABBITMQ_INDISPONIVEL quando o canal fecha no meio da publicação', async () => {
+    const { publicador, canal } = await montar();
+    await publicador.publicarNaExchange('ex', 'chave', {}, { messageId: 'm1', type: 't' });
+    canal().fechado = true;
+
+    await expect(
+      publicador.publicarNaExchange('ex', 'chave', {}, { messageId: 'm2', type: 't' }),
+    ).rejects.toMatchObject({
+      codigo: 'RABBITMQ_INDISPONIVEL',
+      message: 'Não foi possível publicar na exchange ex: Channel closed',
+    });
+  });
+
+  it('tenta declarar a exchange de novo quando a declaração anterior falhou', async () => {
+    const { publicador, canal } = await montar();
+    canal().falhaDeclaracao = new Error('ACCESS_REFUSED');
+
+    await expect(
+      publicador.publicarNaExchange('ex', 'chave', {}, { messageId: 'm1', type: 't' }),
+    ).rejects.toThrow('ACCESS_REFUSED');
+    canal().falhaDeclaracao = undefined;
+    await publicador.publicarNaExchange('ex', 'chave', {}, { messageId: 'm2', type: 't' });
+
+    expect(canal().exchanges).toHaveLength(1);
   });
 });
 

@@ -16,6 +16,52 @@ export interface Publicacao {
   readonly propriedades: Options.Publish;
 }
 
+export interface PublicacaoExchange {
+  readonly exchange: string;
+  readonly chave: string;
+  readonly conteudo: unknown;
+  readonly propriedades: Options.Publish;
+}
+
+export interface InstrumentacaoFalsa {
+  readonly publicacoes: { destino: string; tipo: string }[];
+  readonly consumos: {
+    fila: string;
+    headers: Readonly<Record<string, unknown>> | undefined;
+    resultado: unknown;
+  }[];
+  aoPublicar<T>(
+    destino: string,
+    tipo: string,
+    headers: Record<string, unknown>,
+    publicar: () => Promise<T>,
+  ): Promise<T>;
+  aoConsumir<T>(
+    fila: string,
+    headers: Readonly<Record<string, unknown>> | undefined,
+    processar: () => Promise<T>,
+  ): Promise<T>;
+}
+
+export function criarInstrumentacaoFalsa(): InstrumentacaoFalsa {
+  const publicacoes: InstrumentacaoFalsa['publicacoes'] = [];
+  const consumos: InstrumentacaoFalsa['consumos'] = [];
+  return {
+    publicacoes,
+    consumos,
+    async aoPublicar(destino, tipo, headers, publicar) {
+      publicacoes.push({ destino, tipo });
+      headers.traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+      return publicar();
+    },
+    async aoConsumir(fila, headers, processar) {
+      const resultado = await processar();
+      consumos.push({ fila, headers, resultado });
+      return resultado;
+    },
+  };
+}
+
 interface Assinatura {
   readonly fila: string;
   readonly ouvinte: (mensagem: ConsumeMessage | null) => void;
@@ -31,6 +77,12 @@ function erroCanalFechado(): Error {
 export class CanalFalso extends EventEmitter {
   fechado = false;
   readonly declaracoes: { fila: string; opcoes: Options.AssertQueue | undefined }[] = [];
+  readonly exchanges: {
+    exchange: string;
+    tipo: string;
+    opcoes: Options.AssertExchange | undefined;
+  }[] = [];
+  readonly publicacoesExchange: PublicacaoExchange[] = [];
   readonly filasApagadas: string[] = [];
   readonly publicacoes: Publicacao[] = [];
   readonly acks: ConsumeMessage[] = [];
@@ -58,6 +110,15 @@ export class CanalFalso extends EventEmitter {
     }
     this.declaracoes.push({ fila, opcoes });
     return { queue: fila, messageCount: 0, consumerCount: 0 };
+  }
+
+  async assertExchange(exchange: string, tipo: string, opcoes?: Options.AssertExchange) {
+    this.garantirAberto();
+    if (this.falhaDeclaracao) {
+      throw this.falhaDeclaracao;
+    }
+    this.exchanges.push({ exchange, tipo, opcoes });
+    return { exchange };
   }
 
   async prefetch(quantidade: number) {
@@ -104,6 +165,22 @@ export class CanalFalso extends EventEmitter {
     };
     this.publicacoes.push(publicacao);
     this.aoPublicar?.(publicacao);
+    return true;
+  }
+
+  publish(
+    exchange: string,
+    chave: string,
+    bruto: Buffer,
+    propriedades: Options.Publish = {},
+  ): boolean {
+    this.garantirAberto();
+    this.publicacoesExchange.push({
+      exchange,
+      chave,
+      conteudo: JSON.parse(bruto.toString('utf8')) as unknown,
+      propriedades,
+    });
     return true;
   }
 

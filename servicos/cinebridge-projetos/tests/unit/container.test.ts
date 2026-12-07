@@ -24,6 +24,7 @@ describe('criarOpcoesLogger', () => {
 
     expect(opcoes.transport).toBeUndefined();
     expect(opcoes.base).toEqual({ servico: 'cinebridge-projetos' });
+    expect(opcoes.messageKey).toBe('mensagem');
   });
 
   it('cria o logger', () => {
@@ -48,6 +49,25 @@ describe('criarContainer', () => {
     await expect(container.verificadorRabbitMQ.verificar()).resolves.toBe(false);
     await container.encerrar();
     expect(container.conexaoRabbitMQ.encerrada).toBe(true);
+  });
+
+  it('registra as métricas comuns e as de domínio', async () => {
+    const config = carregarConfig({ ...OBRIGATORIAS, NODE_ENV: 'test' });
+    const container = criarContainer(config, criarLogger(config));
+
+    const nomes = container.metricas.registro.getMetricsAsArray().map((metrica) => metrica.name);
+
+    expect(nomes).toEqual(
+      expect.arrayContaining([
+        'cinebridge_http_requisicoes_total',
+        'cinebridge_projetos_ativos',
+        'cinebridge_projetos',
+        'cinebridge_formacao_equipe_segundos_media',
+        'cinebridge_equipes_formadas',
+        'cinebridge_receita_potencial_reais',
+      ]),
+    );
+    await container.encerrar();
   });
 
   it('liga o RegistradorCicloVida ao consumidor de atualizacoes-projetos e o monitora', async () => {

@@ -14,6 +14,9 @@ import { ConexaoRabbitMQ } from './infrastructure/mensageria/conexao-rabbitmq.js
 import { ConsumidorFila } from './infrastructure/mensageria/consumidor-fila.js';
 import { PublicadorConfirmado } from './infrastructure/mensageria/publicador-confirmado.js';
 import { VerificadorRabbitMQ } from './infrastructure/mensageria/verificador-rabbitmq.js';
+import { registrarMedidoresProfissionais } from './infrastructure/metricas/metricas-profissionais.js';
+import { criarInstrumentacaoMensageria } from './infrastructure/observabilidade/instrumentacao-mensageria.js';
+import { criarMetricas } from './infrastructure/observabilidade/metricas.js';
 
 export const NOME_SERVICO = 'cinebridge-profissionais';
 export const MIGRACOES: readonly Migracao[] = [MIGRACAO_CADASTRO_PROFISSIONAIS];
@@ -36,10 +39,14 @@ export function criarContainer(config: Config, logger: Logger) {
   );
   const verificadorRabbitMQ = new VerificadorRabbitMQ(conexaoRabbitMQ);
 
+  const metricas = criarMetricas({ servico: NOME_SERVICO });
+  const instrumentacao = criarInstrumentacaoMensageria(metricas);
   const cadastro = new RepositorioProfissionais(pool);
+  const medidores = registrarMedidoresProfissionais(metricas, cadastro, logger);
   const semeador = new SemeadorProfissionais(pool, cadastro, config.seed, logger);
   const publicador = new PublicadorConfirmado(conexaoRabbitMQ, logger, {
     limiteConfirmacaoMs: LIMITE_CONFIRMACAO_RESPOSTA_MS,
+    instrumentacao,
   });
   const respondedor = new RespondedorConsultaProfissionais(cadastro, publicador, logger);
   const consumidor = new ConsumidorFila<unknown>(
@@ -49,6 +56,7 @@ export function criarContainer(config: Config, logger: Logger) {
       prefetch: config.rabbitmq.prefetch,
       validar: aceitarConsulta,
       atrasoNovaTentativaMs: config.rabbitmq.atrasoNovaTentativaMs,
+      instrumentacao,
     },
     logger,
   );
@@ -60,6 +68,8 @@ export function criarContainer(config: Config, logger: Logger) {
 
   return {
     pool,
+    metricas,
+    medidores,
     cadastro,
     semeador,
     respondedor,

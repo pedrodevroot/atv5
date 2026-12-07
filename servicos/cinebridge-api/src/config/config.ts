@@ -17,6 +17,11 @@ const EsquemaAmbiente = Type.Object({
   HOST: Type.String({ minLength: 1, default: '0.0.0.0' }),
   PORT: Type.Integer({ minimum: 0, maximum: 65535, default: 3000 }),
   LOG_LEVEL: Type.Enum(NIVEIS_LOG, { default: 'info' }),
+  OTEL_EXPORTER_OTLP_ENDPOINT: Type.String({ minLength: 1, default: 'http://localhost:4318' }),
+  RASTREAMENTO_ATIVO: Type.Boolean({ default: true }),
+  RASTREAMENTO_AMOSTRAGEM: Type.Number({ minimum: 0, maximum: 1, default: 1 }),
+  PRECISAO_AMOSTRA_PROFISSIONAIS: Type.Integer({ minimum: 0, maximum: 100_000, default: 2_000 }),
+  PRECISAO_AMOSTRA_PROJETOS: Type.Integer({ minimum: 0, maximum: 1_000, default: 10 }),
   DB_HOST: Type.String({ minLength: 1, default: 'localhost' }),
   DB_PORT: Type.Integer({ minimum: 1, maximum: 65535, default: 5432 }),
   DB_USER: Type.String({ minLength: 1 }),
@@ -105,10 +110,23 @@ export interface ConfigMensageria {
   publicacaoTimeoutMs: number;
 }
 
+export interface ConfigRastreamento {
+  ativo: boolean;
+  endpointOtlp: string;
+  amostragem: number;
+}
+
+export interface ConfigPrecisao {
+  amostraProfissionais: number;
+  amostraProjetos: number;
+}
+
 export interface Config {
   ambiente: (typeof AMBIENTES)[number];
   servidor: { host: string; porta: number };
   log: { nivel: NivelLog };
+  rastreamento: ConfigRastreamento;
+  precisao: ConfigPrecisao;
   banco: ConfigBanco;
   resiliencia: ConfigResiliencia;
   convites: { varreduraMs: number };
@@ -156,6 +174,15 @@ function mapearConfig(ambiente: Ambiente): Config {
     ambiente: ambiente.NODE_ENV,
     servidor: { host: ambiente.HOST, porta: ambiente.PORT },
     log: { nivel: ambiente.LOG_LEVEL },
+    rastreamento: {
+      ativo: ambiente.RASTREAMENTO_ATIVO,
+      endpointOtlp: ambiente.OTEL_EXPORTER_OTLP_ENDPOINT,
+      amostragem: ambiente.RASTREAMENTO_AMOSTRAGEM,
+    },
+    precisao: {
+      amostraProfissionais: ambiente.PRECISAO_AMOSTRA_PROFISSIONAIS,
+      amostraProjetos: ambiente.PRECISAO_AMOSTRA_PROJETOS,
+    },
     banco: {
       host: ambiente.DB_HOST,
       porta: ambiente.DB_PORT,

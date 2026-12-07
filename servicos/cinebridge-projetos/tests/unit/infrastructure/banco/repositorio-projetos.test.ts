@@ -4,6 +4,7 @@ import { ehEventoProjeto } from '../../../../src/contratos/eventos-projetos.js';
 import { MIGRACOES_PROJETOS } from '../../../../src/infrastructure/banco/migracoes.js';
 import {
   RepositorioProjetos,
+  RESUMO_METRICAS,
   SQL,
   ehErroDeDados,
 } from '../../../../src/infrastructure/banco/repositorio-projetos.js';
@@ -281,5 +282,72 @@ describe('RepositorioProjetos consultas', () => {
     });
     expect(criados.map((projeto) => projeto.id)).toEqual(['projeto-1']);
     expect(um).toHaveLength(1);
+  });
+});
+
+describe('RepositorioProjetos.resumoMetricas', () => {
+  it('converte o resultado da consulta única em números', async () => {
+    const consultas: string[] = [];
+    const repositorio = new RepositorioProjetos({
+      query: (sql: string) => {
+        consultas.push(sql);
+        return Promise.resolve({
+          rowCount: 1,
+          rows: [
+            {
+              distribuicao: [{ genero: 'drama', status: 'CRIADO', total: 3 }],
+              ativos: [{ genero: 'drama', total: '3' }],
+              receita: [{ genero: 'drama', valor: '1500.50' }],
+              formacao_media_segundos: '42.5',
+              equipes_formadas: '2',
+            },
+          ],
+        });
+      },
+      connect: () => Promise.reject(new Error('não usado')),
+    });
+
+    await expect(repositorio.resumoMetricas()).resolves.toEqual({
+      distribuicao: [{ genero: 'drama', status: 'CRIADO', total: 3 }],
+      ativos: [{ genero: 'drama', total: 3 }],
+      receitaPotencial: [{ genero: 'drama', valor: 1500.5 }],
+      formacaoMediaSegundos: 42.5,
+      equipesFormadas: 2,
+    });
+    expect(consultas).toEqual([RESUMO_METRICAS]);
+    expect(RESUMO_METRICAS).toContain("status = 'FINALIZADO' AND finalizado_em IS NOT NULL");
+  });
+
+  it('devolve vazio e sem tempo médio quando não há projetos', async () => {
+    const repositorio = new RepositorioProjetos({
+      query: () =>
+        Promise.resolve({
+          rowCount: 1,
+          rows: [
+            {
+              distribuicao: [],
+              ativos: [],
+              receita: [],
+              formacao_media_segundos: null,
+              equipes_formadas: '0',
+            },
+          ],
+        }),
+      connect: () => Promise.reject(new Error('não usado')),
+    });
+    const semLinhas = new RepositorioProjetos({
+      query: () => Promise.resolve({ rowCount: 0, rows: [] }),
+      connect: () => Promise.reject(new Error('não usado')),
+    });
+
+    const esperado = {
+      distribuicao: [],
+      ativos: [],
+      receitaPotencial: [],
+      formacaoMediaSegundos: undefined,
+      equipesFormadas: 0,
+    };
+    await expect(repositorio.resumoMetricas()).resolves.toEqual(esperado);
+    await expect(semLinhas.resumoMetricas()).resolves.toEqual(esperado);
   });
 });

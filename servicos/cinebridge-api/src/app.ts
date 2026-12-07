@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
-import Fastify, { type FastifyBaseLogger } from 'fastify';
+import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
 import { tratarErro } from './api/erros/tratador-erros.js';
 import { rotasConvitesECatalogo } from './api/routes/convites.routes.js';
 import { rotasIntegracoes } from './api/routes/integracoes.routes.js';
@@ -13,14 +13,21 @@ import { rotasSaude } from './api/routes/saude.routes.js';
 import { RespostaErro } from './api/schemas/comum.schema.js';
 import type { CasosDeUso } from './application/use-cases/casos-de-uso.js';
 import type { ConsultarSaude } from './application/use-cases/consultar-saude.js';
+import type { Metricas } from './infrastructure/observabilidade/metricas.js';
+import { registrarMetricasHttp } from './infrastructure/observabilidade/metricas-http.js';
+import { registrarRastreamentoHttp } from './infrastructure/observabilidade/rastreamento-http.js';
 
 export interface DependenciasApi {
   consultarSaude: ConsultarSaude;
   casos: CasosDeUso;
 }
 
+export const ROTAS_SEM_OBSERVABILIDADE: readonly string[] = ['/health'];
+
 export interface OpcoesApp {
   logger?: FastifyBaseLogger;
+  metricas?: Metricas;
+  obterTextoMetricas?: () => Promise<string>;
 }
 
 export const ID_REQUISICAO_ACEITO = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -35,10 +42,19 @@ export function idDaRequisicao(requisicao: IncomingMessage): string {
 export async function construirApp(dependencias: DependenciasApi, opcoes: OpcoesApp = {}) {
   const app = Fastify({
     ...(opcoes.logger ? { loggerInstance: opcoes.logger } : { logger: false }),
+    logController: new LogController({ requestIdLogLabel: 'idRequisicao' }),
     requestIdHeader: false,
     genReqId: idDaRequisicao,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
   }).withTypeProvider<TypeBoxTypeProvider>();
+
+  registrarRastreamentoHttp(app, { rotasIgnoradas: ROTAS_SEM_OBSERVABILIDADE });
+  if (opcoes.metricas) {
+    registrarMetricasHttp(app, opcoes.metricas, {
+      rotasIgnoradas: ROTAS_SEM_OBSERVABILIDADE,
+      ...(opcoes.obterTextoMetricas ? { obterTexto: opcoes.obterTextoMetricas } : {}),
+    });
+  }
 
   app.addHook('onSend', async (requisicao, resposta) => {
     void resposta.header('x-request-id', requisicao.id);

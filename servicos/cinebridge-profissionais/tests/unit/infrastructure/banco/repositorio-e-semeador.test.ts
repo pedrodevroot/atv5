@@ -136,6 +136,19 @@ describe('RepositorioProfissionais', () => {
     await expect(new RepositorioProfissionais(vazio.executor).contar()).resolves.toBe(0);
   });
 
+  it('contarPorEspecialidade converte os totais textuais por especialidade', async () => {
+    const { executor, consultas } = criarExecutor(() => [
+      { especialidade: 'DIRETOR', total: '7' },
+      { especialidade: 'EDITOR', total: '3' },
+    ]);
+
+    await expect(new RepositorioProfissionais(executor).contarPorEspecialidade()).resolves.toEqual([
+      { especialidade: 'DIRETOR', total: 7 },
+      { especialidade: 'EDITOR', total: 3 },
+    ]);
+    expect(consultas[0]?.sql).toContain('unnest(especialidades)');
+  });
+
   it('salvarLote grava as cinco tabelas, em blocos de até 500 linhas', async () => {
     const cadastro = gerarCadastro(120, 4);
     const { executor, consultas } = criarExecutor();

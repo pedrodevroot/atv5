@@ -1,3 +1,21 @@
+x-logging-loki: &logging-loki
+  driver: loki
+  options:
+    loki-url: 'http://${LOKI_HOST:-localhost}:${LOKI_PORTA:-3100}/loki/api/v1/push'
+    mode: non-blocking
+    max-buffer-size: 4m
+    loki-retries: '2'
+    loki-timeout: 2s
+    loki-max-backoff: 1s
+    loki-pipeline-stages: |
+      - json:
+          expressions:
+            servico: servico
+            nivel: nivel
+      - labels:
+          servico:
+          nivel:
+
 services:
   cinebridge-mq:
     image: rabbitmq:3-management-alpine
@@ -115,7 +133,7 @@ services:
 
   cinebridge-profissionais:
     build: ./servicos/cinebridge-profissionais
-    image: cinebridge/profissionais:atv4
+    image: cinebridge/profissionais:atv5
     container_name: cinebridge-profissionais
     restart: unless-stopped
     env_file:
@@ -127,6 +145,11 @@ services:
         condition: service_healthy
       cinebridge-mq:
         condition: service_healthy
+      cinebridge-loki:
+        condition: service_started
+      cinebridge-jaeger:
+        condition: service_started
+    logging: *logging-loki
     networks:
       - cinebridge-net
     healthcheck:
@@ -138,7 +161,7 @@ services:
 
   cinebridge-projetos:
     build: ./servicos/cinebridge-projetos
-    image: cinebridge/projetos:atv4
+    image: cinebridge/projetos:atv5
     container_name: cinebridge-projetos
     restart: unless-stopped
     env_file:
@@ -150,6 +173,11 @@ services:
         condition: service_healthy
       cinebridge-mq:
         condition: service_healthy
+      cinebridge-loki:
+        condition: service_started
+      cinebridge-jaeger:
+        condition: service_started
+    logging: *logging-loki
     networks:
       - cinebridge-net
     healthcheck:
@@ -161,7 +189,7 @@ services:
 
   cinebridge-notificacoes:
     build: ./servicos/cinebridge-notificacoes
-    image: cinebridge/notificacoes:atv4
+    image: cinebridge/notificacoes:atv5
     container_name: cinebridge-notificacoes
     restart: unless-stopped
     env_file:
@@ -173,6 +201,11 @@ services:
         condition: service_healthy
       cinebridge-mq:
         condition: service_healthy
+      cinebridge-loki:
+        condition: service_started
+      cinebridge-jaeger:
+        condition: service_started
+    logging: *logging-loki
     networks:
       - cinebridge-net
     healthcheck:
@@ -184,7 +217,7 @@ services:
 
   cinebridge-api:
     build: ./servicos/cinebridge-api
-    image: cinebridge/api:atv4
+    image: cinebridge/api:atv5
     container_name: cinebridge-api
     restart: unless-stopped
     env_file:
@@ -198,10 +231,145 @@ services:
         condition: service_healthy
       cinebridge-profissionais:
         condition: service_healthy
+      cinebridge-loki:
+        condition: service_started
+      cinebridge-jaeger:
+        condition: service_started
+    logging: *logging-loki
     networks:
       - cinebridge-net
     healthcheck:
       test: ['CMD', 'curl', '-f', 'http://localhost:3000/health']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+  cinebridge-prometheus:
+    image: prom/prometheus:v3.16.0
+    container_name: cinebridge-prometheus
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+    ports:
+      - '${PROMETHEUS_PORTA:-9090}:9090'
+    volumes:
+      - ./observabilidade/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-dados:/prometheus
+    networks:
+      - cinebridge-net
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:9090/-/ready']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  cinebridge-loki:
+    image: grafana/loki:3.7.11
+    container_name: cinebridge-loki
+    restart: unless-stopped
+    user: '0'
+    command: ['-config.file=/etc/loki/cinebridge.yaml']
+    ports:
+      - '${LOKI_PORTA:-3100}:3100'
+    volumes:
+      - ./observabilidade/loki/loki-config.yaml:/etc/loki/cinebridge.yaml:ro
+      - loki-dados:/loki
+    networks:
+      - cinebridge-net
+
+  cinebridge-jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    container_name: cinebridge-jaeger
+    restart: unless-stopped
+    user: '0'
+    environment:
+      SPAN_STORAGE_TYPE: badger
+      BADGER_EPHEMERAL: 'false'
+      BADGER_DIRECTORY_KEY: /badger/key
+      BADGER_DIRECTORY_VALUE: /badger/data
+      BADGER_SPAN_STORE_TTL: 72h
+      BADGER_MAINTENANCE_INTERVAL: 5m
+      COLLECTOR_OTLP_ENABLED: 'true'
+    ports:
+      - '${JAEGER_UI_PORTA:-16686}:16686'
+      - '${JAEGER_OTLP_PORTA:-4318}:4318'
+    volumes:
+      - jaeger-dados:/badger
+    networks:
+      - cinebridge-net
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:14269/']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  cinebridge-grafana:
+    image: grafana/grafana:13.3.2
+    container_name: cinebridge-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+    ports:
+      - '${GRAFANA_PORTA:-3005}:3000'
+    volumes:
+      - grafana-dados:/var/lib/grafana
+      - ./observabilidade/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observabilidade/grafana/dashboards:/etc/grafana/dashboards:ro
+    depends_on:
+      cinebridge-prometheus:
+        condition: service_healthy
+      cinebridge-loki:
+        condition: service_started
+      cinebridge-jaeger:
+        condition: service_healthy
+    networks:
+      - cinebridge-net
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:3000/api/health']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 180s
+
+  cinebridge-governanca:
+    build: ./servicos/cinebridge-governanca
+    image: cinebridge/governanca:atv5
+    container_name: cinebridge-governanca
+    restart: unless-stopped
+    stop_grace_period: 60s
+    env_file:
+      - ./servicos/cinebridge-governanca/.env.docker
+    ports:
+      - '${GOVERNANCA_PORTA:-3004}:3004'
+    volumes:
+      - governanca-dados:/dados
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Volumes da regra volume-dados (acao 4), so leitura: o tamanho vem dos blocos ocupados em
+      # disco, porque o Badger do Jaeger pre-aloca arquivos esparsos de 2 GB e o /system/df do
+      # Docker so ve o tamanho aparente, que nao muda quando os traces crescem.
+      - loki-dados:/volumes/cinebridge-loki-dados:ro
+      - jaeger-dados:/volumes/cinebridge-jaeger-dados:ro
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      cinebridge-prometheus:
+        condition: service_healthy
+      cinebridge-loki:
+        condition: service_started
+      cinebridge-jaeger:
+        condition: service_started
+    logging: *logging-loki
+    networks:
+      - cinebridge-net
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:3004/health']
       interval: 10s
       timeout: 5s
       retries: 6
@@ -223,3 +391,13 @@ volumes:
     name: cinebridge-recomendacoes-dados
   notificacoes-dados:
     name: cinebridge-notificacoes-dados
+  prometheus-dados:
+    name: cinebridge-prometheus-dados
+  grafana-dados:
+    name: cinebridge-grafana-dados
+  loki-dados:
+    name: cinebridge-loki-dados
+  jaeger-dados:
+    name: cinebridge-jaeger-dados
+  governanca-dados:
+    name: cinebridge-governanca-dados

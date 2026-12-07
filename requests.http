@@ -333,3 +333,76 @@ Authorization: {{rabbitAuth}}
 ### RabbitMQ-5. Conexões abertas (os quatro serviços)
 GET {{rabbit}}/api/connections
 Authorization: {{rabbitAuth}}
+
+@governanca = http://localhost:3004
+@prometheus = http://localhost:9090
+@grafana = http://localhost:3005
+@grafanaAuth = Basic YWRtaW46YWRtaW4=
+@jaeger = http://localhost:16686
+@loki = http://localhost:3100
+@traceFixo = 4bf92f3577b34da6a3ce929d0e0e4736
+
+### ATVV-1. Métricas do api (os 4 processos do cluster agregados)
+GET {{base}}/metrics
+
+### ATVV-2. Métricas do profissionais
+GET {{profissionais}}/metrics
+
+### ATVV-3. Métricas do projetos
+GET {{projetos}}/metrics
+
+### ATVV-4. Métricas das notificações
+GET {{notificacoes}}/metrics
+
+### ATVV-5. Governança: saúde (RabbitMQ, Prometheus e Docker)
+GET {{governanca}}/health
+
+### ATVV-6. Governança: métricas (CPU e memória por container, volumes, ações)
+GET {{governanca}}/metrics
+
+### ATVV-7. Governança: auditoria das ações autônomas (mais recentes primeiro)
+GET {{governanca}}/auditoria?limite=50
+
+### ATVV-8. Prometheus: alvos coletados e saúde de cada um
+GET {{prometheus}}/api/v1/targets?state=active
+
+### ATVV-9. Prometheus: uma consulta PromQL (requisições por serviço e rota)
+GET {{prometheus}}/api/v1/query?query=sum by (servico, rota) (rate(cinebridge_http_requisicoes_total[1m]))
+
+### ATVV-10. Cria um projeto com traceparent fixo (o trace id aparece no Jaeger e nos logs)
+POST {{base}}/projetos
+Content-Type: application/json
+traceparent: 00-{{traceFixo}}-00f067aa0ba902b7-01
+
+{
+  "titulo": "Vozes do Sertão (trace fixo)",
+  "produtorId": "produtor-1",
+  "genero": "drama",
+  "tipoCaptacao": "FICCAO",
+  "duracaoMinutos": 95,
+  "orcamento": 280000,
+  "dataInicio": "2027-03-01T00:00:00.000Z",
+  "dataEntrega": "2027-06-30T00:00:00.000Z",
+  "localizacao": { "cidade": "São Paulo", "uf": "SP", "latitude": -23.5505, "longitude": -46.6333 },
+  "requisitos": [
+    { "papel": "DIRETOR", "peso": 10 },
+    { "papel": "EDITOR", "peso": 6 }
+  ]
+}
+
+### ATVV-11. Jaeger: o trace do passo anterior (api, projetos e notificações)
+GET {{jaeger}}/api/traces/{{traceFixo}}
+
+### ATVV-12. Loki: linhas de log de todos os serviços com o trace id
+GET {{loki}}/loki/api/v1/query_range?query={servico=~".%2B"} |= "{{traceFixo}}"&limit=50
+
+### ATVV-13. Loki: ações de auditoria da governança
+GET {{loki}}/loki/api/v1/query_range?query={servico="cinebridge-governanca"} | json | auditoria="true"&limit=50
+
+### ATVV-14. Grafana: dashboards provisionados na pasta CineBridge (admin/admin)
+GET {{grafana}}/api/search?type=dash-db
+Authorization: {{grafanaAuth}}
+
+### ATVV-15. Grafana: fontes de dados provisionadas
+GET {{grafana}}/api/datasources
+Authorization: {{grafanaAuth}}

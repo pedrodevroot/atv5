@@ -39,7 +39,7 @@ export class RegistradorCicloVida implements ObservadorMensagem<AtualizacaoProje
       eventoOrigemId: atualizacao.id,
       projetoId: atualizacao.dados.projeto.id,
       motivo: atualizacao.tipo,
-      correlacaoId: atualizacao.correlacaoId,
+      idRequisicao: atualizacao.correlacaoId,
       reentregue: mensagem.reentregue,
     };
 

@@ -31,7 +31,7 @@ describe('criarOpcoesLogger', () => {
   it('emite JSON estruturado em produção', () => {
     const opcoes = criarOpcoesLogger(config('production'));
 
-    expect(opcoes).toMatchObject({ level: 'debug', base: { servico: 'cinebridge-recomendacao' } });
+    expect(opcoes).toMatchObject({ level: 'debug', base: { servico: 'cinebridge-api' } });
     expect(opcoes).not.toHaveProperty('transport');
   });
 });

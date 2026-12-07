@@ -1,19 +1,16 @@
 import { pino, type Logger, type LoggerOptions } from 'pino';
 import type { Config } from '../../config.js';
+import { criarOpcoesLogger as criarOpcoesBase } from '../observabilidade/logs.js';
 
 export function criarOpcoesLogger(config: Config): LoggerOptions {
-  const base: LoggerOptions = {
-    level: config.ambiente === 'test' ? 'silent' : config.log.nivel,
-    base: { servico: 'cinebridge-notificacoes' },
+  return {
+    ...criarOpcoesBase({
+      servico: 'cinebridge-notificacoes',
+      nivel: config.ambiente === 'test' ? 'silent' : config.log.nivel,
+      desenvolvimento: config.ambiente === 'development',
+    }),
     redact: ['req.headers.authorization'],
   };
-  if (config.ambiente === 'development') {
-    return {
-      ...base,
-      transport: { target: 'pino-pretty', options: { translateTime: 'SYS:HH:MM:ss.l' } },
-    };
-  }
-  return base;
 }
 
 export function criarLogger(config: Config): Logger {

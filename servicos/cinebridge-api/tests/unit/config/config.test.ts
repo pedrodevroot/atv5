@@ -11,6 +11,30 @@ import {
 const obrigatorias = { DB_USER: 'usuario', DB_PASSWORD: 'senha', DB_NAME: 'banco' };
 
 describe('carregarConfig', () => {
+  it('aceita sobrescrever o rastreamento e a amostra de precisão', () => {
+    const config = carregarConfig({
+      ...obrigatorias,
+      RASTREAMENTO_ATIVO: 'false',
+      RASTREAMENTO_AMOSTRAGEM: '0.25',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://cinebridge-jaeger:4318',
+      PRECISAO_AMOSTRA_PROFISSIONAIS: '500',
+      PRECISAO_AMOSTRA_PROJETOS: '3',
+    });
+
+    expect(config.rastreamento).toEqual({
+      ativo: false,
+      endpointOtlp: 'http://cinebridge-jaeger:4318',
+      amostragem: 0.25,
+    });
+    expect(config.precisao).toEqual({ amostraProfissionais: 500, amostraProjetos: 3 });
+  });
+
+  it('rejeita amostragem fora do intervalo de 0 a 1', () => {
+    expect(() => carregarConfig({ ...obrigatorias, RASTREAMENTO_AMOSTRAGEM: '2' })).toThrow(
+      ErroConfiguracao,
+    );
+  });
+
   it('aplica valores padrão quando só as variáveis obrigatórias existem', () => {
     const config = carregarConfig(obrigatorias);
 
@@ -18,6 +42,8 @@ describe('carregarConfig', () => {
       ambiente: 'development',
       servidor: { host: '0.0.0.0', porta: 3000 },
       log: { nivel: 'info' },
+      rastreamento: { ativo: true, endpointOtlp: 'http://localhost:4318', amostragem: 1 },
+      precisao: { amostraProfissionais: 2_000, amostraProjetos: 10 },
       banco: {
         host: 'localhost',
         porta: 5432,

@@ -1,0 +1,39 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # dns_sd_configs resolve o nome do servico no DNS do Docker: devolve o container do Compose
+  # e as replicas criadas pela governanca (que entram com o mesmo alias de rede).
+  - job_name: cinebridge-api
+    dns_sd_configs:
+      - names: ['cinebridge-api']
+        type: A
+        port: 3000
+        refresh_interval: 15s
+  - job_name: cinebridge-profissionais
+    dns_sd_configs:
+      - names: ['cinebridge-profissionais']
+        type: A
+        port: 3001
+        refresh_interval: 15s
+  - job_name: cinebridge-projetos
+    dns_sd_configs:
+      - names: ['cinebridge-projetos']
+        type: A
+        port: 3002
+        refresh_interval: 15s
+  - job_name: cinebridge-notificacoes
+    dns_sd_configs:
+      - names: ['cinebridge-notificacoes']
+        type: A
+        port: 3003
+        refresh_interval: 15s
+  - job_name: cinebridge-governanca
+    static_configs:
+      - targets: ['cinebridge-governanca:3004']
+  - job_name: rabbitmq
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: ['cinebridge-mq:15692']
